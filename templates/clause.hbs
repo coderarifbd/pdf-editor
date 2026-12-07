@@ -1,0 +1,8 @@
+<li{{#if spread}} class="spread"{{/if}}>
+  {{#if subHeading}}<span class="uh">{{subHeading}}</span> {{/if}}{{{formatLegal content}}}
+  {{#if children.length}}
+  <ol class="{{childList level}}">
+    {{#each children}}{{> clause}}{{/each}}
+  </ol>
+  {{/if}}
+</li>

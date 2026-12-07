@@ -1,0 +1,5 @@
+Liberation Sans 1.07.4
+Copyright 2007 Red Hat, Inc.
+Copyright 2010–2012 Liberation Fonts Authors
+Licensed under the SIL Open Font License, Version 1.1.
+https://scripts.sil.org/OFL

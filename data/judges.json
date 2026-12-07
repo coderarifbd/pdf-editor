@@ -1,0 +1,20 @@
+[
+  {
+    "id": "altman",
+    "judgeFullName": "ROY K. ALTMAN",
+    "judgeLastName": "ALTMAN",
+    "judgeInitials": "RKA",
+    "judgeTitle": "UNITED STATES DISTRICT JUDGE",
+    "signatureImagePath": "/assets/signatures/roy-k-altman.png",
+    "magistrateLastName": "Hunt"
+  },
+  {
+    "id": "scola",
+    "judgeFullName": "ROBERT N. SCOLA, JR.",
+    "judgeLastName": "SCOLA",
+    "judgeInitials": "RNS",
+    "judgeTitle": "UNITED STATES DISTRICT JUDGE",
+    "signatureImagePath": "/assets/signatures/roy-k-altman.png",
+    "magistrateLastName": "Goodman"
+  }
+]

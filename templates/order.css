@@ -1,0 +1,493 @@
+/* Print CSS for the court order. App UI styles never go in this file.
+   Measurements are taken from the reference order, not from the spec's approximations.
+   Single grid: 13.5pt. Double grid: 27pt. Body: Garamond 12pt. */
+
+@font-face {
+  font-family: "Court Garamond";
+  src: url("/api/system-font/GARA.TTF") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: "Court Garamond";
+  src: url("/api/system-font/GARABD.TTF") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: "Court Garamond";
+  src: url("/api/system-font/GARAIT.TTF") format("truetype");
+  font-weight: 400;
+  font-style: italic;
+}
+
+@font-face {
+  font-family: "Court Arial";
+  src: url("/api/system-font/arial.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: "Court Header";
+  src: url("/fonts/LiberationSans-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+}
+
+.specimen {
+  margin: 0;
+  padding: 24px;
+  background: white;
+  color: black;
+}
+
+.specimen h1 {
+  font-family: "Court Garamond", Garamond, serif;
+  font-weight: 700;
+  font-style: normal;
+  font-size: 12pt;
+  line-height: 13.5pt;
+}
+
+.specimen p {
+  font-family: "Court Garamond", Garamond, serif;
+  font-weight: 400;
+  font-style: normal;
+  font-size: 12pt;
+  line-height: 27pt;
+}
+
+.specimen .italic {
+  font-style: italic;
+}
+
+.specimen .header {
+  font-family: "Court Header", "Liberation Sans", Arial, sans-serif;
+  font-size: 12pt;
+  line-height: 12pt;
+  color: #0000ff;
+  font-weight: 400;
+}
+
+.specimen .marker,
+.specimen .court-regular,
+.specimen .court-bold,
+.specimen .court-italic {
+  font-family: "Court Garamond", Garamond, serif;
+  font-size: 12pt;
+  line-height: 13.5pt;
+  font-weight: 400;
+  font-style: normal;
+}
+
+.specimen .court-bold {
+  font-weight: 700;
+}
+
+.specimen .court-italic {
+  font-style: italic;
+}
+
+.specimen .marker {
+  font-family: "Court Arial", Arial, sans-serif;
+  font-weight: 400;
+  font-style: normal;
+  color: #000;
+}
+
+/* ---------- court order print layout ---------- */
+
+@page {
+  size: letter;
+  margin: 70.5pt 69pt 68pt 72pt;
+  @top-center {
+    content: "{{ecfPrefix}}" counter(page) " of {{pageTotal}}";
+    font-family: "Court Header", Arial, sans-serif;
+    font-size: 12pt;
+    color: #0000ff;
+    white-space: nowrap;
+    vertical-align: top;
+    padding-top: 13pt;
+    margin-left: -17pt;
+    margin-right: -17pt;
+    text-align: left;
+  }
+  @bottom-center {
+    content: counter(page);
+    font-family: "Court Garamond", Garamond, "Times New Roman", serif;
+    font-size: 12pt;
+    color: #000;
+  }
+}
+
+@page :first {
+  @bottom-center {
+    content: none;
+  }
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  color: #000;
+  font-family: "Court Garamond", Garamond, "Times New Roman", serif;
+  font-size: 12pt;
+  font-kerning: normal;
+}
+
+.ecf {
+  display: none;
+}
+
+.ecf .pgn::before {
+  content: counter(page);
+}
+
+.gpo {
+  display: none;
+}
+
+.court {
+  margin: 0;
+  font-size: 12pt;
+  font-weight: 700;
+  line-height: 13.5pt;
+  text-align: center;
+}
+
+.caseno {
+  margin: 13.5pt 0 13.5pt;
+  font-size: 12pt;
+  font-weight: 700;
+  line-height: 13.5pt;
+  text-align: center;
+}
+
+.caption {
+  margin: 1.4pt 0 0 5.8pt;
+  line-height: 13.5pt;
+}
+
+.caption p {
+  margin: 0;
+}
+
+.caption .gap {
+  height: 13.5pt;
+}
+
+.caption .role {
+  margin-left: 72pt;
+  font-style: italic;
+}
+
+.caption .versus {
+  margin-top: 6pt;
+  font-style: italic;
+}
+
+.cap-rule {
+  position: relative;
+  width: 229pt;
+  margin-top: 10pt;
+  border-bottom: 0.55pt solid #000;
+  height: 12pt;
+}
+
+.cap-rule span {
+  position: absolute;
+  right: -12pt;
+  bottom: -4pt;
+}
+
+.order-heading {
+  margin: 12pt 0 8pt;
+  font-size: 12pt;
+  font-weight: 700;
+  line-height: 13.5pt;
+  text-align: center;
+  text-decoration: underline;
+  text-underline-offset: 1.5pt;
+}
+
+.body p {
+  margin: 0;
+  font-size: 12pt;
+  line-height: 27pt;
+  text-align: justify;
+}
+
+.body p {
+  text-indent: 36pt;
+}
+
+.body p.quote {
+  margin-right: 36pt;
+  margin-left: 36pt;
+  line-height: 13.5pt;
+  text-indent: 0;
+}
+
+.body p.fn {
+  margin-top: 20pt;
+  padding-top: 8pt;
+  line-height: 13.5pt;
+  text-align: justify;
+  text-indent: 0;
+  background-image: linear-gradient(#000, #000);
+  background-repeat: no-repeat;
+  background-size: 144pt 0.6pt;
+  background-position: left top;
+}
+
+.fn sup,
+.body sup {
+  font-size: 7.02pt;
+  line-height: 0;
+  vertical-align: 6pt;
+}
+
+em {
+  font-style: italic;
+}
+
+strong {
+  font-weight: 700;
+}
+
+.sc {
+  font-variant: small-caps;
+}
+
+ol.l1,
+ol.l2,
+ol.l3,
+ol.l4 {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+ol.l1 {
+  counter-reset: l1;
+}
+
+ol.l2 {
+  margin-left: -72pt;
+  counter-reset: l2;
+}
+
+ol.l3 {
+  margin-left: -90pt;
+  counter-reset: l3;
+}
+
+ol.l1 > li,
+ol.l2 > li,
+ol.l3 > li {
+  position: relative;
+  margin: 0;
+  text-align: justify;
+}
+
+ol.l1 > li {
+  padding-left: 72pt;
+  line-height: 27pt;
+}
+
+ol.l1 > li::before,
+ol.l2 > li::before,
+ol.l3 > li::before {
+  font-family: "Court Arial", Arial, sans-serif;
+  font-style: normal;
+  font-weight: 400;
+}
+
+ol.l1 > li::before {
+  position: absolute;
+  left: 36pt;
+  content: counter(l1) ".";
+  counter-increment: l1;
+}
+
+ol.l2 > li {
+  padding-left: 90pt;
+  line-height: 13.5pt;
+  margin-bottom: 11pt;
+}
+
+ol.l2 > li.spread {
+  line-height: 27pt;
+  margin-bottom: 0;
+}
+
+ol.l2 > li::before {
+  position: absolute;
+  left: 72pt;
+  content: counter(l2, lower-alpha) ".";
+  counter-increment: l2;
+}
+
+ol.l3 > li {
+  padding-left: 126pt;
+  line-height: 13.5pt;
+  margin-bottom: 11.3pt;
+}
+
+ol.l3 > li::before {
+  position: absolute;
+  left: 100pt;
+  width: 24pt;
+  text-align: right;
+  content: counter(l3, lower-roman) ".";
+  counter-increment: l3;
+}
+
+ol.l4 {
+  margin-left: -108pt;
+  counter-reset: l4;
+}
+
+ol.l4 > li {
+  position: relative;
+  margin: 0 0 11pt;
+  padding-left: 154pt;
+  line-height: 13.5pt;
+  text-align: justify;
+}
+
+ol.l4 > li::before {
+  position: absolute;
+  left: 126pt;
+  width: 24pt;
+  font-family: "Court Arial", Arial, sans-serif;
+  font-weight: 400;
+  text-align: right;
+  content: "(" counter(l4, upper-alpha) ")";
+  counter-increment: l4;
+}
+
+.gpo,
+.gpo.all {
+  display: none;
+}
+
+.uh {
+  text-decoration: underline;
+  text-underline-offset: 1.5pt;
+}
+
+.executed {
+  break-before: page;
+  page-break-before: always;
+}
+
+.closing {
+  margin-top: 0;
+  margin-left: 72pt;
+  line-height: 27pt;
+  text-align: left;
+  text-indent: 0;
+}
+
+.sig {
+  position: relative;
+  width: 217pt;
+  margin-top: 107pt;
+  margin-left: 252pt;
+}
+
+.sig img {
+  position: absolute;
+  top: -86pt;
+  left: 28pt;
+  width: 109pt;
+  height: 90pt;
+}
+
+.sig-rule {
+  border-bottom: 0.7pt solid #000;
+  height: 0;
+}
+
+.sig-name,
+.sig-title {
+  margin: 0;
+  font-weight: 700;
+  line-height: 13.5pt;
+  text-align: left;
+}
+
+.cc {
+  margin-top: 13.5pt;
+  font-size: 12pt;
+  line-height: 13.5pt;
+  text-align: left;
+  text-indent: 0;
+}
+
+.cc-label {
+  display: inline-block;
+  width: 36pt;
+}
+
+.schedule {
+  break-before: page;
+  page-break-before: always;
+}
+
+.sched-title,
+.sched-sub {
+  margin: 0;
+  font-weight: 700;
+  line-height: 13.5pt;
+  text-align: center;
+}
+
+.sched-sub {
+  margin-bottom: 8pt;
+}
+
+table.grid {
+  width: 254.6pt;
+  margin: 8pt 0 0 100pt;
+  border-collapse: collapse;
+  font-size: 12pt;
+  line-height: 13.5pt;
+}
+
+table.grid th,
+table.grid td {
+  height: 15pt;
+  padding: 0 5.5pt;
+  border: 0.6pt solid #000;
+  vertical-align: middle;
+}
+
+table.grid th {
+  font-weight: 700;
+  text-align: center;
+}
+
+table.grid td.num {
+  width: 70.6pt;
+  text-align: center;
+}
+
+table.emails {
+  width: 202pt;
+  margin: 10pt 0 0 132.7pt;
+  border-collapse: collapse;
+}
+
+table.emails td {
+  height: 12pt;
+  padding: 0 5.6pt;
+  border: 0.6pt solid #000;
+  line-height: 12pt;
+  text-align: left;
+}

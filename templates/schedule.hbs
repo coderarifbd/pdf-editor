@@ -1,0 +1,20 @@
+<section class="schedule">
+  <h2 class="sched-title">{{title}}</h2>
+  <p class="sched-sub">{{{nl2br subtitle}}}</p>
+  <table class="{{tableClass}}">
+    <tbody>
+      {{#if showHeader}}
+      <tr>
+        {{#each columns}}
+        <th>{{{nl2br this}}}</th>
+        {{/each}}
+      </tr>
+      {{/if}}
+      {{#each rows}}
+      <tr>
+        {{#each this}}<td{{#if (and @first ../../numericFirst)}} class="num"{{/if}}>{{this}}</td>{{/each}}
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+</section>

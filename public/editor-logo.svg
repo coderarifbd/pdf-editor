@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" role="img" aria-label="PDF word editor">
+  <rect width="32" height="32" rx="8" fill="#18181B"/>
+  <path fill="#FFFFFF" d="M8.5 7.5h9.2l6 5.8v12.4c0 .9-.7 1.6-1.6 1.6H8.5c-.9 0-1.6-.7-1.6-1.6V9.1c0-.9.7-1.6 1.6-1.6z"/>
+  <path fill="#D4D4D8" d="M17.7 7.5v5.2c0 .4.3.7.7.7h5.3L17.7 7.5z"/>
+  <rect x="9.4" y="16.4" width="8" height="1.8" rx=".8" fill="#A1A1AA"/>
+  <rect x="9.4" y="19.4" width="12.4" height="1.8" rx=".8" fill="#2563EB"/>
+  <rect x="9.4" y="22.4" width="6" height="1.8" rx=".8" fill="#A1A1AA"/>
+</svg>

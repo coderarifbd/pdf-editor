@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Final Default Judgment &amp; Order</title>
+    <link rel="stylesheet" href="order.css" />
+  </head>
+  <body>
+    <p class="ecf">{{ecfLine}}<span class="pgn"></span> of \{{pageTotal}}</p>
+    {{#if gpoStamp.enabled}}
+    <img class="gpo{{#if (eq gpoStamp.showOnPages "all")}} all{{/if}}" src="/assets/stamps/gpo.png" alt="" />
+    {{/if}}
+
+    <h1 class="court">UNITED STATES DISTRICT COURT</h1>
+    <h1 class="court">SOUTHERN DISTRICT OF FLORIDA</h1>
+    <p class="caseno">CASE NO. {{caseNumberFull}}-{{caseTypeSuffix}}-{{judgeLastName}}/{{magistrateLastName}}</p>
+
+    <div class="caption">
+      <p><strong>{{caption.plaintiffName}}</strong>,</p>
+      <div class="gap"></div>
+      <p class="role">{{caption.plaintiffLabel}},</p>
+      <p class="versus">v.</p>
+      <div class="gap"></div>
+      <p><strong>{{caption.defendantName}}</strong>, <em>{{caption.defendantSuffix}}</em>,</p>
+      <div class="gap"></div>
+      <p class="role">{{caption.defendantLabel}}.</p>
+      <div class="cap-rule"><span>/</span></div>
+    </div>
+
+    <h2 class="order-heading">ORDER</h2>
+
+    {{#if bodyHtml}}
+    {{{bodyHtml}}}
+    {{else}}
+    <div class="body">
+      {{#each orderBody.paragraphs}}
+        {{#if (eq type "blockquote")}}
+        <p class="quote">{{{formatLegal content}}}</p>
+        {{else}}
+          {{#if (eq type "footnote")}}
+          <p class="fn"><sup>{{footnoteNumber}}</sup> {{{formatLegal content}}}</p>
+          {{else}}
+          <p>{{{formatLegal content}}}</p>
+          {{/if}}
+        {{/if}}
+      {{/each}}
+    </div>
+    {{#if orderedClauses.length}}
+    <ol class="l1">
+      {{#each orderedClauses}}{{> clause}}{{/each}}
+    </ol>
+    {{/if}}
+    {{/if}}
+
+    <div class="executed">
+      <p class="closing"><strong>DONE AND ORDERED</strong> in {{closing.city}}, {{closing.state}} this {{ordinal closing.day}} day of {{closing.month}} {{closing.year}}.</p>
+      <div class="sig">
+        <img src="{{signature.signatureImagePath}}" alt="" />
+        <div class="sig-rule"></div>
+        <p class="sig-name">{{signature.judgeFullName}}</p>
+        <p class="sig-title">{{signature.judgeTitle}}</p>
+      </div>
+      <p class="cc"><span class="cc-label">cc:</span>{{#each signature.ccRecipients}}{{this}}{{#unless @last}}, {{/unless}}{{/each}}</p>
+    </div>
+
+    {{#if scheduleA.enabled}}{{> schedule scheduleA}}{{/if}}
+    {{#if scheduleB.enabled}}{{> schedule scheduleB}}{{/if}}
+  </body>
+</html>
