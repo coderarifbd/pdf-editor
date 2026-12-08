@@ -147,6 +147,50 @@ test("a wrapped double-spaced line keeps the paragraph leading", async ({ page }
   for (const gap of gaps) expect(Math.abs(gap - leading)).toBeLessThan(4);
 });
 
+test("find and replace is case sensitive for one word and the whole PDF", async ({ page }) => {
+  await upload(page, "03-aligned.pdf");
+  await expect(page.getByText("03-aligned.pdf · 1 page")).toBeVisible();
+  const lower = page.getByRole("button", { name: "the", exact: true });
+  const upper = page.getByRole("button", { name: "The", exact: true });
+  const lowerCount = await lower.count();
+  const upperCount = await upper.count();
+  expect(lowerCount).toBeGreaterThan(1);
+  expect(upperCount).toBeGreaterThan(0);
+
+  await page.getByLabel("Find word").fill("The");
+  await expect(page.locator("[data-find-match='true']")).toHaveCount(upperCount);
+  await page.getByLabel("Find word").fill("the");
+  await expect(page.getByTestId("find-count")).toHaveText(`1 of ${lowerCount}`);
+  await expect(page.locator("[data-find-match='true']")).toHaveCount(lowerCount);
+  await expect(page.locator("[data-find-current='true']")).toHaveAttribute("aria-label", "the");
+  await expect(page.getByTestId("find-current")).toContainText("Showing “the” on page 1");
+
+  const first = await page.locator("[data-find-current='true']").boundingBox();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(page.getByTestId("find-count")).toHaveText(`2 of ${lowerCount}`);
+  const second = await page.locator("[data-find-current='true']").boundingBox();
+  expect(first && second && (first.x !== second.x || first.y !== second.y)).toBeTruthy();
+
+  await page.getByLabel("Replace with").fill("stream");
+  await page.getByRole("button", { name: "Replace one" }).click();
+  await expect(page.getByRole("button", { name: "stream", exact: true })).toHaveCount(1);
+  await expect(lower).toHaveCount(lowerCount - 1);
+  await expect(upper).toHaveCount(upperCount);
+  await expect(page.getByText(/Replaced “the” on page 1/)).toBeVisible();
+  await expect(page.locator("[data-find-current='true']")).toHaveAttribute("aria-label", "the");
+
+  await page.getByRole("button", { name: "Replace all" }).click();
+  await expect(lower).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "stream", exact: true })).toHaveCount(lowerCount);
+  await expect(upper).toHaveCount(upperCount);
+  const rest = lowerCount - 1;
+  await expect(page.getByText(`Replaced ${rest} ${rest === 1 ? "word" : "words"} in the PDF.`)).toBeVisible();
+
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(lower).toHaveCount(lowerCount - 1);
+  await expect(page.getByRole("button", { name: "stream", exact: true })).toHaveCount(1);
+});
+
 test("a 300-page PDF paints without mounting every word", async ({ page }) => {
   const started = Date.now();
   await upload(page, "14-pages-300.pdf");

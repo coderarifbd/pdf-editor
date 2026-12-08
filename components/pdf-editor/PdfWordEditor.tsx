@@ -47,6 +47,10 @@ export function PdfWordEditor() {
   const sessionRef = useRef(false);
   pagesRef.current = pages;
   const [steps, setSteps] = useState({ undo: 0, redo: 0 });
+  const [findText, setFindText] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [findCursor, setFindCursor] = useState(0);
+  const findRef = useRef<HTMLInputElement>(null);
   editRef.current = edit;
 
   const measure = useCallback<Measure>((word) => {
@@ -90,6 +94,9 @@ export function PdfWordEditor() {
     setPages([]);
     setSteps({ undo: 0, redo: 0 });
     setBusy(false);
+    setFindText("");
+    setReplaceText("");
+    setFindCursor(0);
     setStatus("Upload a PDF, then click a word.");
   }
 
@@ -134,6 +141,9 @@ export function PdfWordEditor() {
       setNotice(null);
       setPasswordFile(null);
       setPasswordValue("");
+      setFindText("");
+      setReplaceText("");
+      setFindCursor(0);
       setFileName(file.name);
       const opened = payload.pages.map((page, index) => ({
         width: page.width,
@@ -242,6 +252,70 @@ export function PdfWordEditor() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, redo]);
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f" || !fileName) return;
+      event.preventDefault();
+      findRef.current?.focus();
+      findRef.current?.select();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fileName]);
+
+  function recordPages(next: PageModel[]) {
+    pastRef.current.push(clonePages(pagesRef.current));
+    if (pastRef.current.length > 50) pastRef.current.shift();
+    futureRef.current = [];
+    pagesRef.current = next;
+    setPages(next);
+    remember();
+  }
+
+  function moveFind(step: number) {
+    const hits = collectHits(pagesRef.current, findText.trim());
+    if (hits.length === 0) return;
+    setFindCursor((value) => {
+      const current = Math.min(value, hits.length - 1);
+      return (current + step + hits.length) % hits.length;
+    });
+  }
+
+  function replaceMatches(hits: FindHit[], replacement: string) {
+    if (hits.length === 0 || replacement === findText.trim()) return false;
+    commitEdit();
+    recordPages(replaceHits(pagesRef.current, hits, replacement, measure));
+    return true;
+  }
+
+  function replaceOne() {
+    const query = findText.trim();
+    const hits = collectHits(pagesRef.current, query);
+    if (hits.length === 0) {
+      setStatus(query ? `No matches for “${query}”. Matching is case sensitive.` : "Type the word to find.");
+      return;
+    }
+    const index = Math.min(findCursor, hits.length - 1);
+    const hit = hits[index];
+    const replacement = replaceText.trim();
+    if (!replaceMatches([hit], replacement)) return;
+    const more = index < hits.length - 1;
+    setStatus(more ? `Replaced “${hit.text}” on page ${hit.page + 1}. The next match is highlighted.` : `Replaced “${hit.text}” on page ${hit.page + 1}.`);
+  }
+
+  function replaceAll() {
+    const query = findText.trim();
+    const hits = collectHits(pagesRef.current, query);
+    if (hits.length === 0) {
+      setStatus(query ? `No matches for “${query}”. Matching is case sensitive.` : "Type the word to find.");
+      return;
+    }
+    const replacement = replaceText.trim();
+    if (!replaceMatches(hits, replacement)) return;
+    setFindCursor(0);
+    setStatus(`Replaced ${hits.length} ${hits.length === 1 ? "word" : "words"} in the PDF.`);
+  }
+
   function commitEdit(onlyId?: string) {
     const current = editRef.current;
     if (!current || (onlyId && current.id !== onlyId)) return;
@@ -308,6 +382,10 @@ export function PdfWordEditor() {
   }
 
   const editingWord = edit ? (pages[edit.page]?.words.find((word) => word.id === edit.id) ?? null) : null;
+  const findQuery = findText.trim();
+  const findHits = findQuery ? collectHits(pages, findQuery) : [];
+  const findIndex = findHits.length === 0 ? 0 : Math.min(findCursor, findHits.length - 1);
+  const currentHit = findHits[findIndex] ?? null;
 
   return (
     <div className="flex h-screen flex-col bg-zinc-100">
@@ -384,6 +462,60 @@ export function PdfWordEditor() {
           Judgment form
         </Link>
       </header>
+      {fileName ? (
+        <form
+          className="flex flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-4 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            replaceOne();
+          }}
+        >
+          <input
+            ref={findRef}
+            aria-label="Find word"
+            value={findText}
+            onChange={(event) => {
+              setFindText(event.target.value);
+              setFindCursor(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              moveFind(event.shiftKey ? -1 : 1);
+            }}
+            placeholder="Find word"
+            className="h-8 w-36 rounded-md border border-zinc-300 px-2 text-sm"
+          />
+          <input
+            aria-label="Replace with"
+            value={replaceText}
+            onChange={(event) => setReplaceText(event.target.value)}
+            placeholder="Replace with"
+            className="h-8 w-36 rounded-md border border-zinc-300 px-2 text-sm"
+          />
+          <span data-testid="find-count" className="min-w-16 text-sm text-zinc-600">
+            {findQuery ? (findHits.length ? `${findIndex + 1} of ${findHits.length}` : "No matches") : ""}
+          </span>
+          <Button type="button" variant="outline" size="sm" disabled={findHits.length === 0} onClick={() => moveFind(-1)}>
+            Previous
+          </Button>
+          <Button type="button" variant="outline" size="sm" disabled={findHits.length === 0} onClick={() => moveFind(1)}>
+            Next
+          </Button>
+          <Button type="button" variant="outline" size="sm" disabled={!currentHit || replaceText.trim() === findQuery} onClick={replaceOne}>
+            Replace one
+          </Button>
+          <Button type="button" size="sm" disabled={findHits.length === 0 || replaceText.trim() === findQuery} onClick={replaceAll}>
+            Replace all
+          </Button>
+          <span className="text-xs text-zinc-500">Case sensitive</span>
+        </form>
+      ) : null}
+      {fileName && currentHit ? (
+        <p data-testid="find-current" className="px-4 pt-2 text-sm text-zinc-800">
+          Showing “{currentHit.text}” on page {currentHit.page + 1}. Replace one changes only this word.
+        </p>
+      ) : null}
       {fileName ? <p className="min-h-6 px-4 pt-2 text-sm text-zinc-700">{styleLine(editingWord ?? notice)}</p> : null}
       {fileName ? <p className="px-4 pb-1 text-sm text-zinc-500">Ctrl+Z undoes. Ctrl+Y or Ctrl+Shift+Z redoes.</p> : null}
       {status ? <p className="px-4 pb-1 text-sm text-zinc-600">{status}</p> : null}
@@ -431,11 +563,12 @@ export function PdfWordEditor() {
             {pages.map((page, index) => (
               <LazyPage
                 key={index}
-                eager={index < 2}
+                eager={index < 2 || currentHit?.page === index}
                 pdf={pdfRef.current}
                 pageNumber={index + 1}
                 page={page}
                 scale={scale}
+                highlight={highlightFor(page, index, currentHit, findQuery)}
                 edit={edit?.page === index ? edit : null}
                 measure={measure}
                 onHover={setNotice}
@@ -475,6 +608,7 @@ const PageSheet = memo(function PageSheet({
   pageNumber,
   page,
   scale,
+  highlight,
   edit,
   measure,
   onHover,
@@ -487,6 +621,7 @@ const PageSheet = memo(function PageSheet({
   pageNumber: number;
   page: PageModel;
   scale: number;
+  highlight: { current: string | null; ids: string };
   edit: EditSession | null;
   measure: Measure;
   onHover: (word: PdfWord | null) => void;
@@ -497,6 +632,8 @@ const PageSheet = memo(function PageSheet({
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
+  const sheetRef = useRef<HTMLElement>(null);
+  const matchIds = highlight.ids ? new Set(highlight.ids.split(" ")) : null;
   const [painted, setPainted] = useState(0);
   const width = page.width * scale;
   const height = page.height * scale;
@@ -535,8 +672,13 @@ const PageSheet = memo(function PageSheet({
     paintEdits(context, page.words, overlay.width / page.width, edit?.id ?? null, true, page.matrix);
   }, [page.words, page.width, edit?.id, painted]);
 
+  useEffect(() => {
+    if (!highlight.current) return;
+    sheetRef.current?.querySelector("[data-find-current='true']")?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [highlight.current, page.words]);
+
   return (
-    <article className="relative overflow-hidden bg-white shadow-md" style={{ width, height }} onMouseDown={() => onCommit()}>
+    <article ref={sheetRef} className="relative overflow-hidden bg-white shadow-md" style={{ width, height }} onMouseDown={() => onCommit()}>
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
       <canvas ref={overlayRef} className="absolute inset-0 h-full w-full" />
       {page.words.map((word) => {
@@ -549,6 +691,8 @@ const PageSheet = memo(function PageSheet({
           transform: box.rotate ? `rotate(${box.angle}deg)` : undefined,
           transformOrigin: box.rotate ? "0% 80%" : undefined,
         };
+        const active = highlight.current === word.id;
+        const marked = matchIds?.has(word.id) ?? false;
         return edit?.id === word.id ? (
           <WordInput
             key={word.id}
@@ -565,7 +709,9 @@ const PageSheet = memo(function PageSheet({
             key={word.id}
             type="button"
             aria-label={word.text}
-            className="absolute cursor-text hover:bg-blue-500/15"
+            data-find-match={marked ? "true" : undefined}
+            data-find-current={active ? "true" : undefined}
+            className={`absolute cursor-text hover:bg-blue-500/15 ${active ? "z-10 bg-orange-400/50 ring-2 ring-orange-600" : marked ? "bg-amber-300/45 ring-1 ring-amber-500" : ""}`}
             style={boxStyle}
             onMouseDown={(event) => {
               event.preventDefault();
@@ -579,7 +725,7 @@ const PageSheet = memo(function PageSheet({
       })}
     </article>
   );
-}, (prev, next) => prev.page === next.page && prev.scale === next.scale && prev.edit === next.edit && prev.pdf === next.pdf && prev.pageNumber === next.pageNumber && prev.measure === next.measure);
+}, (prev, next) => prev.page === next.page && prev.scale === next.scale && prev.edit === next.edit && prev.pdf === next.pdf && prev.pageNumber === next.pageNumber && prev.measure === next.measure && prev.highlight.current === next.highlight.current && prev.highlight.ids === next.highlight.ids);
 
 function WordInput({
   word,
@@ -763,6 +909,44 @@ function faceLabel(word: { fontWeight: number; fontStyle: string; underline?: bo
   const face = [word.fontWeight >= 700 ? "bold" : "", word.fontStyle === "italic" ? "italic" : ""].filter(Boolean).join(" ") || "regular";
   const marks = [word.strike ? "strikethrough" : "", word.underline ? "underline" : ""].filter(Boolean);
   return [face, ...marks].join(" ");
+}
+
+type FindHit = { page: number; id: string; text: string };
+
+function collectHits(pages: PageModel[], query: string): FindHit[] {
+  if (!query) return [];
+  const hits: FindHit[] = [];
+  pages.forEach((page, pageIndex) => {
+    for (const word of page.words) {
+      if (word.text === query) hits.push({ page: pageIndex, id: word.id, text: word.text });
+    }
+  });
+  return hits;
+}
+
+function highlightFor(page: PageModel, pageIndex: number, current: FindHit | null, query: string) {
+  if (!query) return { current: null as string | null, ids: "" };
+  const ids = page.words
+    .filter((word) => word.text === query)
+    .map((word) => word.id)
+    .join(" ");
+  return { current: current?.page === pageIndex ? current.id : null, ids };
+}
+
+function replaceHits(pages: PageModel[], hits: FindHit[], replacement: string, measure: Measure) {
+  const ids = new Map<number, string[]>();
+  for (const hit of hits) {
+    const list = ids.get(hit.page) ?? [];
+    list.push(hit.id);
+    ids.set(hit.page, list);
+  }
+  return pages.map((page, index) => {
+    const list = ids.get(index);
+    if (!list) return page;
+    let words = page.words;
+    for (const id of list) words = editWord(words, id, replacement, page.width, measure, true);
+    return { ...page, words };
+  });
 }
 
 function clonePages(pages: PageModel[]): PageModel[] {
