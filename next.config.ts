@@ -3,10 +3,10 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
-  serverExternalPackages: ["puppeteer", "pdf-lib", "handlebars"],
+  serverExternalPackages: ["puppeteer", "pdf-lib", "pdfjs-dist", "handlebars"],
   outputFileTracingIncludes: {
-    "/api/pdf-words": ["./scripts/extract-pdf-words.py"],
-    "/api/pdf-export": ["./scripts/export-pdf-edits.py"],
+    "/api/pdf-words": ["./scripts/extract-pdf-words.py", "./node_modules/pdfjs-dist/legacy/build/**"],
+    "/api/pdf-export": ["./scripts/export-pdf-edits.py", "./node_modules/pdfjs-dist/legacy/build/**"],
     "/api/render": ["./templates/**", "./public/assets/**", "./public/fonts/**"],
     "/api/preview": ["./templates/**", "./public/assets/**", "./public/fonts/**"],
   },

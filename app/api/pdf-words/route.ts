@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { NextResponse } from "next/server";
+import { extractPdfWords } from "@/lib/pdf-editor/server-pdf";
 
 export async function POST(request: Request) {
   const form = await request.formData();
@@ -14,12 +15,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "PDF must be under 40 MB." }, { status: 400 });
   }
 
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const password = String(form.get("password") || "");
+  if (process.env.VERCEL) return respond(await extractPdfWords(bytes, password));
+
   const dir = await mkdtemp(path.join(os.tmpdir(), "pdf-words-"));
   const pdfPath = path.join(dir, "upload.pdf");
   try {
-    await writeFile(pdfPath, Buffer.from(await file.arrayBuffer()));
+    await writeFile(pdfPath, Buffer.from(bytes));
     const script = path.join(process.cwd(), "scripts", "extract-pdf-words.py");
-    const password = String(form.get("password") || "");
     const result = await runPython(script, pdfPath, password);
     const payload = parsePayload(result.stdout);
     if (!payload) {
@@ -32,11 +36,24 @@ export async function POST(request: Request) {
     }
     return NextResponse.json(payload);
   } catch (error) {
+    if (error instanceof Error && error.message.includes("Python is not available")) {
+      return respond(await extractPdfWords(bytes, password));
+    }
     console.error(error);
     return NextResponse.json({ error: "unknown", message: "Could not read that PDF." }, { status: 500 });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function respond(payload: { error?: string; message?: string } | { pages: unknown }) {
+  if ("error" in payload && payload.error) {
+    return NextResponse.json(
+      { error: payload.error, message: payload.message },
+      { status: statusFor(payload.error) },
+    );
+  }
+  return NextResponse.json(payload);
 }
 
 function statusFor(code: string) {

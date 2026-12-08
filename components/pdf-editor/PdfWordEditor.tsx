@@ -125,7 +125,7 @@ export function PdfWordEditor() {
       }
       await loadEmbeddedFonts(payload.fonts ?? []);
       const pdfjs = await loadPdfjs();
-      const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+      const pdf = await pdfjs.getDocument({ data: bytes.slice(), password: payload.pdfBase64 ? undefined : password || undefined }).promise;
       pdfRef.current = pdf;
       bytesRef.current = bytes;
       passwordRef.current = password;
