@@ -1,6 +1,9 @@
 """Extract clickable words from a PDF, with the font each word was drawn in."""
 
+import base64
 import json
+import math
+import os
 import sys
 import warnings
 from struct import unpack
@@ -84,6 +87,7 @@ def fallback_face(name):
 
 def faces_for(doc, page):
     faces = {}
+    xrefs = {}
     for font in page.get_fonts():
         xref = font[0]
         resource_name = font[3]
@@ -93,7 +97,8 @@ def faces_for(doc, page):
             face = fallback_face(resource_name)
         for key in {resource_name, resource_name.split("+")[-1]}:
             faces[key] = face
-    return faces
+            xrefs[key] = xref
+    return faces, xrefs
 
 
 def color_of(value):
@@ -122,10 +127,16 @@ def words_on(page, faces):
     for block in data["blocks"]:
         if block.get("type") != 0:
             continue
+        bounds = block["bbox"]
         line_index = 0
         for line in block["lines"]:
+            direction = line.get("dir") or (1, 0)
+            angle = round(math.degrees(math.atan2(direction[1], direction[0])), 2)
+            line_words = []
+            space_before = False
             for span in line["spans"]:
-                face = dict(faces.get(span.get("font")) or fallback_face(span.get("font") or ""))
+                resource = span.get("font") or ""
+                face = dict(faces.get(resource) or fallback_face(resource))
                 flags = span.get("flags") or 0
                 if flags & 2:
                     face["fontStyle"] = "italic"
@@ -135,22 +146,35 @@ def words_on(page, faces):
                 for char in span.get("chars") or []:
                     glyph = char.get("c") or ""
                     if glyph.isspace():
-                        push_word(words, chars, span, face, block_index, line_index)
+                        push_word(line_words, chars, span, face, block_index, line_index, space_before, bounds, angle, resource)
                         chars = []
+                        space_before = True
                         continue
                     chars.append(char)
-                push_word(words, chars, span, face, block_index, line_index)
+                if push_word(line_words, chars, span, face, block_index, line_index, space_before, bounds, angle, resource):
+                    space_before = False
+            assign_rise(line_words)
+            words.extend(line_words)
             line_index += 1
         block_index += 1
     return words
 
 
-def push_word(words, chars, span, face, block_index, line_index):
-    if not chars:
+def assign_rise(line_words):
+    if not line_words:
         return
+    anchor = max(line_words, key=lambda word: word["fontSize"])
+    base = anchor["y"] + anchor["baseline"]
+    for word in line_words:
+        word["rise"] = round((word["y"] + word["baseline"]) - base, 2)
+
+
+def push_word(words, chars, span, face, block_index, line_index, space_before, bounds, angle, resource):
+    if not chars:
+        return False
     text = "".join(char.get("c") or "" for char in chars)
     if not text.strip():
-        return
+        return False
     x0 = min(char["bbox"][0] for char in chars)
     y0 = min(char["bbox"][1] for char in chars)
     x1 = max(char["bbox"][2] for char in chars)
@@ -179,7 +203,15 @@ def push_word(words, chars, span, face, block_index, line_index):
         "strikeSize": 0,
         "underlineColor": "",
         "strikeColor": "",
+        "spaceBefore": bool(space_before),
+        "rise": 0,
+        "angle": angle,
+        "fontResource": resource,
+        "limitLeft": round(bounds[0], 2),
+        "limitRight": round(bounds[2], 2),
+        "blockBottom": round(bounds[3], 2),
     })
+    return True
 
 
 def mark_rules(page, words):
@@ -239,11 +271,10 @@ def mark_columns(page, words):
         rect = drawing.get("rect")
         if rect is not None and rect.height > 40 and 0.2 < rect.width < 3:
             rules.append(rect)
-    page_right = page.rect.width - 36
     for word in words:
         mid = word["y"] + word["height"] / 2
         right = word["x"] + word["width"]
-        limit = page_right
+        limit = word.get("limitRight") or (page.mediabox.width - 36)
         for rect in rules:
             edge = (rect.x0 + rect.x1) / 2
             if rect.y0 - 4 <= mid <= rect.y1 + 4 and edge > right + 1:
@@ -251,21 +282,101 @@ def mark_columns(page, words):
         word["limitRight"] = round(limit, 2)
 
 
+def emit_error(code, message):
+    json.dump({"error": code, "message": message}, sys.stdout)
+    sys.exit(2)
+
+
+def classify_open_error(exc):
+    text = str(exc).lower()
+    if "password" in text or "encrypt" in text:
+        emit_error("encrypted", "This PDF needs a password.")
+    if "not a pdf" in text or "failed to open" in text or "cannot open" in text:
+        emit_error("not_pdf", "That file is not a PDF.")
+    emit_error("damaged", "That PDF is damaged and could not be repaired.")
+
+
+def collect_fonts(document, xrefs_used, faces_by_xref):
+    fonts = []
+    seen = set()
+    for xref, face in faces_by_xref.items():
+        if xref in seen or xref not in xrefs_used:
+            continue
+        seen.add(xref)
+        try:
+            info = document.extract_font(xref)
+        except Exception:
+            continue
+        buf = info[3] if info else None
+        if not buf or len(buf) > 1_500_000 or buf[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+            continue
+        fonts.append({
+            "fontFamily": face["fontFamily"],
+            "fontWeight": face["fontWeight"],
+            "fontStyle": face["fontStyle"],
+            "data": base64.b64encode(buf).decode("ascii"),
+        })
+    return fonts
+
+
 def main():
-    document = fitz.open(sys.argv[1])
+    password = os.environ.get("PDF_PASSWORD") or ""
+    try:
+        document = fitz.open(sys.argv[1])
+    except Exception as exc:
+        classify_open_error(exc)
+        return
+    unlocked = False
+    if document.needs_pass:
+        if not password or not document.authenticate(password):
+            emit_error(
+                "encrypted",
+                "This PDF needs a password." if not password else "That password did not open the PDF.",
+            )
+        unlocked = True
+    repaired = bool(document.is_repaired)
+    # pdf.js cannot open the original bytes when they are encrypted or still truncated.
+    readable = base64.b64encode(document.tobytes()).decode("ascii") if repaired or unlocked else None
     pages = []
+    xrefs_used = set()
+    faces_by_xref = {}
     for page in document:
-        faces = faces_for(document, page)
+        faces, xrefs = faces_for(document, page)
+        for name, xref in xrefs.items():
+            if name in faces:
+                faces_by_xref[xref] = faces[name]
         words = words_on(page, faces)
+        for word in words:
+            resource = word.get("fontResource") or ""
+            xref = xrefs.get(resource) or xrefs.get(resource.split("+")[-1])
+            if xref:
+                xrefs_used.add(xref)
+                word["fontXref"] = xref
         mark_rules(page, words)
         mark_columns(page, words)
+        matrix = page.rotation_matrix
         pages.append({
             "width": page.rect.width,
             "height": page.rect.height,
+            "rotation": page.rotation,
+            "matrix": [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f],
             "words": words,
         })
-    json.dump({"pages": pages}, sys.stdout, ensure_ascii=False)
+    if not any(page["words"] for page in pages):
+        emit_error("no_text", "This PDF has no editable text (scanned image). OCR is needed.")
+    payload = {"pages": pages, "fonts": collect_fonts(document, xrefs_used, faces_by_xref)}
+    if repaired:
+        payload["repaired"] = True
+    if readable:
+        payload["pdfBase64"] = readable
+    json.dump(payload, sys.stdout, ensure_ascii=False)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(exc, file=sys.stderr)
+        emit_error("unknown", "Could not read that PDF.")

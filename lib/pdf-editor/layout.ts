@@ -23,6 +23,13 @@ export type RawWord = {
   underlineRight?: number;
   baseline?: number;
   limitRight?: number;
+  limitLeft?: number;
+  spaceBefore?: boolean;
+  rise?: number;
+  angle?: number;
+  align?: "left" | "right" | "center" | "justify";
+  fontResource?: string;
+  blockBottom?: number;
 };
 
 export type PdfWord = RawWord & {
@@ -57,6 +64,11 @@ export function prepareWords(raw: RawWord[], pageIndex: number, pageWidth = 612)
     underlineRight: word.underlineRight,
     baseline: word.baseline ?? word.fontSize * 0.8,
     limitRight: word.limitRight ?? pageWidth - 36,
+    limitLeft: word.limitLeft ?? 36,
+    spaceBefore: word.spaceBefore ?? false,
+    rise: word.rise ?? 0,
+    angle: word.angle ?? 0,
+    fontResource: word.fontResource,
     source: { x: word.x, y: word.y, width: word.width, height: word.height },
   }));
 
@@ -69,9 +81,16 @@ export function prepareWords(raw: RawWord[], pageIndex: number, pageWidth = 612)
   }
   for (const line of lines.values()) {
     line.sort((a, b) => a.x - b.x);
+    // A signature rule runs past the glyphs. Every word on that line may grow
+    // out to the rule before wrapping. The block box alone stops at the last letter.
+    const rule = Math.max(0, ...line.map((word) => word.underlineRight ?? 0));
+    if (rule > 0) {
+      for (const word of line) word.limitRight = Math.max(word.limitRight ?? 0, rule);
+    }
     for (let index = 1; index < line.length; index += 1) {
       const previous = line[index - 1];
       line[index].gapBefore = Math.max(0, line[index].x - (previous.x + previous.width));
+      if (line[index].spaceBefore === false && line[index].gapBefore > line[index].fontSize * 0.18) line[index].spaceBefore = true;
     }
   }
   assignParagraphs(words, pageWidth);
@@ -88,7 +107,7 @@ function assignParagraphs(words: PdfWord[], pageWidth: number) {
     grouped.set(key, line);
   }
   const lines = [...grouped.values()]
-    .map((line) => line.sort((a, b) => a.x - b.x))
+    .flatMap((line) => splitColumnRuns(line.sort((a, b) => a.x - b.x)))
     .sort((a, b) => a[0].y - b[0].y || a[0].x - b[0].x);
   const visual: PdfWord[][] = [];
   for (const line of lines) {
@@ -104,7 +123,7 @@ function assignParagraphs(words: PdfWord[], pageWidth: number) {
       const existingRight = Math.max(...existing.map((word) => word.x + word.width));
       const existingLeft = Math.min(...existing.map((word) => word.x));
       const overlaps = left <= existingRight + 2 && right >= existingLeft;
-      const near = left - existingRight >= -1 && left - existingRight < 18;
+      const near = left - existingRight >= -1 && left - existingRight < Math.max(26, (line[0]?.fontSize ?? 12) * 2.1);
       return overlaps || near;
     });
     if (host) host.push(...line.sort((a, b) => a.x - b.x));
@@ -122,11 +141,22 @@ function assignParagraphs(words: PdfWord[], pageWidth: number) {
         if (isMarginLine(line) || isStray(line)) word.pinned = true;
       }
     });
+    const align = detectAlign(group, pageWidth);
+    const right = Math.max(...group.flat().map((word) => word.limitRight ?? 0));
+    const left = Math.min(...group.flat().map((word) => word.limitLeft ?? word.x));
+    for (const line of group) {
+      for (const word of line) {
+        word.align = align;
+        if (right > 0) word.limitRight = right;
+        word.limitLeft = left;
+      }
+    }
     paragraph += 1;
     group = [];
   };
+  const leading = leadingOf(visual);
   for (const line of visual.filter((item) => !isMarginLine(item) && !isStray(item))) {
-    if (group.length > 0 && !sameParagraph(group, line, pageWidth)) flush();
+    if (group.length > 0 && !sameParagraph(group, line, pageWidth, leading)) flush();
     group.push(line);
   }
   flush();
@@ -136,22 +166,106 @@ function assignParagraphs(words: PdfWord[], pageWidth: number) {
   }
 }
 
-function sameParagraph(group: PdfWord[][], next: PdfWord[], pageWidth: number) {
+function splitColumnRuns(line: PdfWord[]) {
+  if (line.length === 0) return [];
+  const runs: PdfWord[][] = [[line[0]]];
+  for (let index = 1; index < line.length; index += 1) {
+    const previous = line[index - 1];
+    const gap = line[index].x - (previous.x + previous.width);
+    // A column gutter is much wider than the tab after a paragraph number.
+    if (gap > Math.max(28, previous.fontSize * 2.4)) runs.push([line[index]]);
+    else runs[runs.length - 1].push(line[index]);
+  }
+  return runs;
+}
+
+function leadingOf(lines: PdfWord[][]) {
+  const rows = lines
+    .filter((line) => !isMarginLine(line) && !isStray(line))
+    .map((line) => ({ y: lineTop(line), size: line[0]?.fontSize ?? 12, left: lineLeft(line), right: lineRight(line) }))
+    .sort((a, b) => a.y - b.y || a.left - b.left);
+  const gaps = new Map<number, number[]>();
+  for (let index = 1; index < rows.length; index += 1) {
+    const previous = rows[index - 1];
+    const next = rows[index];
+    if (Math.abs(next.size - previous.size) > 0.6) continue;
+    if (next.left > previous.right - 8) continue;
+    const gap = next.y - previous.y;
+    if (gap < previous.size * 0.9 || gap > previous.size * 2.8) continue;
+    const key = Math.round(previous.size);
+    const list = gaps.get(key) ?? [];
+    list.push(gap);
+    gaps.set(key, list);
+  }
+  const leading = new Map<number, number>();
+  for (const [key, list] of gaps) {
+    const buckets = new Map<number, { gap: number; count: number }>();
+    for (const gap of list) {
+      const bucket = Math.round(gap * 2) / 2;
+      const item = buckets.get(bucket) ?? { gap, count: 0 };
+      item.count += 1;
+      buckets.set(bucket, item);
+    }
+    let best = list[Math.floor(list.length / 2)];
+    let count = 0;
+    for (const item of buckets.values()) {
+      if (item.count > count) {
+        count = item.count;
+        best = item.gap;
+      }
+    }
+    leading.set(key, best);
+  }
+  return leading;
+}
+
+function isPageCentered(line: PdfWord[], pageWidth: number) {
+  const left = lineLeft(line);
+  const right = lineRight(line);
+  const size = line[0]?.fontSize ?? 12;
+  return Math.abs((left + right) / 2 - pageWidth / 2) <= Math.max(3, size * 0.35);
+}
+
+function isDisplayCentered(line: PdfWord[], pageWidth: number) {
+  return isPageCentered(line, pageWidth) && lineRight(line) - lineLeft(line) < pageWidth * 0.55;
+}
+
+function sameParagraph(group: PdfWord[][], next: PdfWord[], pageWidth: number, leading: Map<number, number>) {
   if (isMarginLine(group[0]) || isMarginLine(next)) return false;
   const previous = group[group.length - 1];
+  // A centered caption line is its own line. It must not swallow the line below.
+  if (isDisplayCentered(previous, pageWidth) || isDisplayCentered(next, pageWidth)) return false;
   const size = previous[0]?.fontSize ?? 12;
   if (Math.abs((next[0]?.fontSize ?? size) - size) > 0.6) return false;
   if (previous[0]?.fontFamily !== next[0]?.fontFamily || previous[0]?.fontWeight !== next[0]?.fontWeight) return false;
-  if ((previous[0]?.fontStyle ?? "normal") !== (next[0]?.fontStyle ?? "normal")) return false;
   const gap = lineTop(next) - lineTop(previous);
-  if (gap < size * 0.75 || gap > size * 2.65) return false;
+  const expected = leading.get(Math.round(size));
+  const matchesPage = expected != null && Math.abs(gap - expected) <= Math.max(1.6, expected * 0.16);
+  const singleSpaced = gap >= size * 0.75 && gap <= size * 1.7;
+  if (!matchesPage && !singleSpaced) return false;
   const previousRight = lineRight(previous);
   const contentRight = Math.min(pageWidth - 36, ...group.map(columnEdge));
   const full = previousRight >= contentRight - 24 && previousRight > lineLeft(previous) + size * 8;
   if (!full) return false;
-  const bodyLeft = Math.min(...group.map(lineLeft));
   const nextLeft = lineLeft(next);
-  return nextLeft <= bodyLeft + size * 0.8 || Math.abs(nextLeft - lineLeft(previous)) < size * 0.7;
+  const anchorLeft = group.length === 1 ? lineLeft(group[0]) : Math.min(...group.slice(1).map(lineLeft));
+  if (group.length === 1) {
+    const body = listBodyLeft(group[0]);
+    const matchesBody = Math.abs(nextLeft - body) <= size * 0.8;
+    const matchesMarker = nextLeft <= anchorLeft + size * 0.8 && anchorLeft - nextLeft <= Math.max(size * 4.5, 54);
+    if (!matchesBody && !matchesMarker) return false;
+  } else if (Math.abs(nextLeft - anchorLeft) > size * 0.8) return false;
+  return true;
+}
+
+function isListMarker(text: string) {
+  const value = text.trim();
+  return /^[A-Za-z][.)]$/.test(value) || /^\d+[.)]?$/.test(value) || /^[([]?[ivxlcdm]+[.)\]]$/i.test(value);
+}
+
+function listBodyLeft(line: PdfWord[]) {
+  const body = line.filter((word, index) => index > 0 || !isListMarker(word.text));
+  return body.length > 0 ? Math.min(...body.map((word) => word.x)) : lineLeft(line);
 }
 
 function isMarginLine(line: PdfWord[]) {
@@ -178,6 +292,25 @@ function columnEdge(line: PdfWord[]) {
   return Math.min(...line.map((word) => word.limitRight ?? 1000));
 }
 
+function detectAlign(lines: PdfWord[][], pageWidth: number): PdfWord["align"] {
+  const usable = lines.filter((line) => line.some((word) => word.text.trim()));
+  if (usable.length < 2) return usable[0] && isPageCentered(usable[0], pageWidth) ? "center" : "left";
+  const size = usable[0][0]?.fontSize ?? 12;
+  const body = usable.length > 2 ? usable.slice(1, -1) : usable.slice(0, -1);
+  const lefts = body.map(lineLeft);
+  const rights = usable.slice(0, -1).map(lineRight);
+  const leftAligned = Math.max(...lefts) - Math.min(...lefts) < 3;
+  const rightAligned = Math.max(...rights) - Math.min(...rights) < 4;
+  const indent = lineLeft(usable[0]) - Math.min(...lefts);
+  if (leftAligned && rightAligned && indent < size * 5) return "justify";
+  const allRights = usable.map(lineRight);
+  const allLefts = usable.map(lineLeft);
+  if (Math.max(...allRights) - Math.min(...allRights) < 3 && Math.max(...allLefts) - Math.min(...allLefts) > 6) return "right";
+  const centers = usable.map((line) => (lineLeft(line) + lineRight(line)) / 2);
+  if (Math.max(...centers) - Math.min(...centers) < 4 && Math.max(...allLefts) - Math.min(...allLefts) > 6) return "center";
+  return "left";
+}
+
 export function wordMoved(word: PdfWord): boolean {
   return (
     word.text !== word.originalText ||
@@ -197,8 +330,17 @@ export function layoutPage(words: PdfWord[], pageWidth: number, measure: Measure
     (a, b) => Math.min(...a.map((word) => word.source.y)) - Math.min(...b.map((word) => word.source.y)),
   );
 
-  let delta = 0;
+  const shifts: { left: number; right: number; top: number; delta: number }[] = [];
+  const columnShift = (list: PdfWord[]) => {
+    const left = Math.min(...list.map((word) => word.source.x));
+    const right = Math.max(...list.map((word) => word.source.x + word.source.width));
+    const top = Math.min(...list.map((word) => word.source.y));
+    return shifts
+      .filter((shift) => shift.top < top - 1 && left < shift.right - 4 && right > shift.left + 4)
+      .reduce((sum, shift) => sum + shift.delta, 0);
+  };
   for (const list of blocks) {
+    const delta = columnShift(list);
     if (!list.some((word) => word.reflow)) {
       const shift = list.every((word) => word.pinned) ? 0 : delta;
       for (const word of list) {
@@ -209,12 +351,21 @@ export function layoutPage(words: PdfWord[], pageWidth: number, measure: Measure
       }
       continue;
     }
-    reflowBlock(list, delta, pageWidth, measure);
+    const size = list[0]?.fontSize ?? 12;
+    const top = Math.min(...list.map((word) => word.source.y));
+    reflowBlock(list, delta, pageWidth, measure, localLeading(words, size, top));
     const oldTop = Math.min(...list.map((word) => word.source.y));
     const oldBottom = Math.max(...list.map((word) => word.source.y + word.source.height));
-    const newTop = Math.min(...list.map((word) => word.y));
     const newBottom = Math.max(...list.map((word) => word.y + word.height));
-    delta += newBottom - newTop - (oldBottom - oldTop);
+    const growth = newBottom - (oldBottom + (Math.min(...list.map((word) => word.y)) - oldTop));
+    if (Math.abs(growth) > 0.4) {
+      shifts.push({
+        left: Math.min(...list.map((word) => word.source.x)),
+        right: Math.max(...list.map((word) => word.source.x + word.source.width)),
+        top: oldTop,
+        delta: growth,
+      });
+    }
   }
 }
 
@@ -223,6 +374,12 @@ export function editWord(words: PdfWord[], id: string, text: string, pageWidth: 
   if (index < 0) return words;
   const next = words.slice();
   const seed = next[index];
+  if (Math.abs(seed.angle || 0) > 2) {
+    const updated = { ...seed, text: split ? text.trim() : text, reflow: false, pinned: true };
+    updated.width = updated.text.trim() ? advance(updated, measure) : 0;
+    next[index] = updated;
+    return next;
+  }
   const parts = split ? text.trim().split(/\s+/).filter(Boolean) : [text];
   if (split && parts.length === 0) {
     next[index] = { ...seed, text: "", reflow: true, pinned: false };
@@ -232,7 +389,8 @@ export function editWord(words: PdfWord[], id: string, text: string, pageWidth: 
       id: partIndex === 0 ? seed.id : `${seed.id}-p${partIndex}`,
       text: part,
       originalText: partIndex === 0 ? seed.originalText : "",
-      gapBefore: partIndex === 0 ? seed.gapBefore : 0,
+      gapBefore: partIndex === 0 ? seed.gapBefore : seed.fontSize * 0.25,
+      spaceBefore: partIndex === 0 ? seed.spaceBefore : true,
       reflow: true,
       pinned: false,
     }));
@@ -245,17 +403,58 @@ export function editWord(words: PdfWord[], id: string, text: string, pageWidth: 
   return next;
 }
 
-function reflowBlock(list: PdfWord[], delta: number, pageWidth: number, measure: Measure) {
+function reflowBlock(list: PdfWord[], delta: number, pageWidth: number, measure: Measure, fallback: number) {
   const ordered = list.slice().sort((a, b) => a.line - b.line || a.source.x - b.source.x || a.id.localeCompare(b.id));
+  const alive = ordered.filter((word) => word.text.trim());
+  if (alive.length === 0) {
+    for (const word of ordered) word.width = 0;
+    return;
+  }
   const firstLine = ordered[0]?.line ?? 0;
-  const firstLeft = Math.min(...ordered.filter((word) => word.line === firstLine).map((word) => word.source.x));
-  const bodyLeft = Math.min(...ordered.map((word) => word.source.x));
-  let left = firstLeft;
+  const firstWords = ordered.filter((word) => word.line === firstLine);
+  const firstLeft = Math.min(...firstWords.map((word) => word.source.x));
+  const bodyLeft = Math.min(...alive.map((word) => word.limitLeft ?? word.source.x));
+  const continuation = listBodyLeft(firstWords.filter((word) => word.text.trim()));
+  const align = alive.find((word) => word.align)?.align ?? "left";
+  const anchor = alive.reduce((best, word) => (word.fontSize > best.fontSize ? word : best), alive[0]);
+  let baselineY = anchor.source.y + (anchor.baseline || anchor.fontSize * 0.8) - (anchor.rise || 0) + delta;
+  const sourceLeft = Math.min(...alive.map((word) => word.source.x));
+  const sourceRight = Math.max(...alive.map((word) => word.source.x + word.source.width));
+  const center = (sourceLeft + sourceRight) / 2;
+  const centered = align === "center";
+  const room = Math.max(48, Math.min(center, pageWidth - center) - 18);
+  let left = centered ? 0 : firstLeft;
   let x = left;
-  let y = Math.min(...ordered.map((word) => word.source.y)) + delta;
-  const lineHeight = lineGap(ordered);
-  const wrapRight = wrapEdge(ordered, pageWidth);
+  const lineHeight = lineGap(ordered, fallback);
+  const wrapRight = centered ? room * 2 : wrapEdge(ordered, pageWidth);
   const space = typicalSpace(ordered);
+  let lineWords: PdfWord[] = [];
+
+  const finishLine = (isLast: boolean) => {
+    if (lineWords.length === 0) return;
+    const end = lineWords[lineWords.length - 1].x + lineWords[lineWords.length - 1].width;
+    const extra = wrapRight - end;
+    if (align === "justify" && !isLast && lineWords.length > 1 && extra > 0.4) {
+      const stretchable = lineWords.filter((word, index) => index > 0 && word.spaceBefore !== false);
+      const slots = Math.max(stretchable.length, 1);
+      const add = extra / slots;
+      let cursor = lineWords[0].x;
+      for (let index = 1; index < lineWords.length; index += 1) {
+        const word = lineWords[index];
+        const previous = lineWords[index - 1];
+        const baseGap = word.spaceBefore === false ? Math.min(word.gapBefore, 1.2) : space;
+        cursor = previous.x + previous.width + baseGap + (word.spaceBefore === false ? 0 : add);
+        word.x = cursor;
+      }
+    } else if (align === "right" && extra > 0) {
+      for (const word of lineWords) word.x += extra;
+    } else if (align === "center") {
+      const width = end - lineWords[0].x;
+      const shift = center - (lineWords[0].x + width / 2);
+      for (const word of lineWords) word.x += shift;
+    }
+    lineWords = [];
+  };
 
   for (const word of ordered) {
     if (!word.text.trim()) {
@@ -263,32 +462,47 @@ function reflowBlock(list: PdfWord[], delta: number, pageWidth: number, measure:
       continue;
     }
     const width = advance(word, measure);
-    const gap = x === left ? 0 : word.gapBefore > 0.4 ? word.gapBefore : space;
-    if (x !== left && x + gap + width > wrapRight + 0.75) {
-      left = bodyLeft;
+    const gap = x === left ? 0 : word.spaceBefore === false ? Math.min(Math.max(word.gapBefore, 0), 1.2) : word.gapBefore > 0.4 ? word.gapBefore : space;
+    if (x !== left && x + gap + width > wrapRight + 0.6) {
+      finishLine(false);
+      left = centered ? 0 : continuation || bodyLeft;
       x = left;
-      y += lineHeight;
-      word.x = x;
-      word.y = y;
-    } else {
-      x += gap;
-      word.x = x;
-      word.y = y;
+      baselineY += lineHeight;
     }
+    x += x === left ? 0 : gap;
+    word.x = x;
     word.width = width;
     word.height = word.source.height || word.fontSize;
+    word.y = baselineY + (word.rise || 0) - (word.baseline || word.fontSize * 0.8);
     x += width;
+    lineWords.push(word);
   }
+  finishLine(true);
 }
 
-function lineGap(words: PdfWord[]) {
+function lineGap(words: PdfWord[], fallback: number) {
   const lines = [...new Set(words.map((word) => word.line))].sort((a, b) => a - b);
   const tops = lines.map((line) => Math.min(...words.filter((word) => word.line === line).map((word) => word.source.y)));
   const gaps: number[] = [];
-  for (let index = 1; index < tops.length; index += 1) gaps.push(tops[index] - tops[index - 1]);
-  if (gaps.length === 0) return (words[0]?.fontSize ?? 12) * 1.15;
+  for (let index = 1; index < tops.length; index += 1) {
+    const gap = tops[index] - tops[index - 1];
+    if (gap > (words[0]?.fontSize ?? 12) * 0.85) gaps.push(gap);
+  }
+  if (gaps.length === 0) return fallback;
   gaps.sort((a, b) => a - b);
   return gaps[Math.floor(gaps.length / 2)];
+}
+
+function localLeading(words: PdfWord[], size: number, y: number) {
+  const tops = [...new Set(words.filter((word) => !word.pinned && Math.abs(word.fontSize - size) < 0.6).map((word) => Math.round(word.source.y * 2) / 2))];
+  let best = 0;
+  for (const top of tops) {
+    const gap = Math.abs(top - y);
+    if (gap >= size * 0.85 && gap <= size * 2.6 && (best === 0 || gap < best)) best = gap;
+  }
+  if (best > 0) return best;
+  const height = Math.max(...words.filter((word) => Math.abs(word.source.y - y) < 1.5).map((word) => word.source.height || size));
+  return Math.max(height, size);
 }
 
 function advance(word: PdfWord, measure: Measure) {
@@ -301,18 +515,9 @@ function advance(word: PdfWord, measure: Measure) {
 }
 
 function wrapEdge(words: PdfWord[], pageWidth: number) {
-  const limit = Math.min(pageWidth - 36, ...words.map((word) => word.limitRight ?? pageWidth - 36));
-  const rights = new Map<number, number>();
-  for (const word of words) {
-    const right = word.source.x + word.source.width;
-    rights.set(word.line, Math.max(rights.get(word.line) ?? 0, right));
-  }
-  const values = [...rights.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
-  const body = values.length > 1 ? values.slice(0, -1) : values;
-  if (body.length < 2) return limit;
-  const maxRight = Math.max(...body);
-  const aligned = body.every((right) => maxRight - right < 18);
-  return Math.min(aligned ? maxRight : limit, limit);
+  const limits = words.map((word) => word.limitRight).filter((value): value is number => typeof value === "number" && value > 0);
+  if (limits.length === 0) return pageWidth - 36;
+  return Math.min(...limits);
 }
 
 function typicalSpace(words: PdfWord[]) {

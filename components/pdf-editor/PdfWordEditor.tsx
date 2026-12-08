@@ -5,10 +5,20 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { editWord, prepareWords, wordMoved, type Measure, type PdfWord, type RawWord } from "@/lib/pdf-editor/layout";
+import { isOffAxis, visualAngle, visualBox, visualPoint, type Matrix } from "@/lib/pdf-editor/visual";
 
 const RENDER = 2;
 
-type PageModel = { width: number; height: number; words: PdfWord[] };
+type PageModel = { width: number; height: number; rotation: number; matrix: Matrix | null; words: PdfWord[] };
+
+type ExtractPayload = {
+  pages?: { width: number; height: number; rotation?: number; matrix?: Matrix; words: RawWord[] }[];
+  fonts?: { fontFamily: string; fontWeight: number; fontStyle: string; data: string }[];
+  repaired?: boolean;
+  pdfBase64?: string;
+  error?: string;
+  message?: string;
+};
 
 type EditSession = { page: number; id: string; before: string };
 
@@ -20,9 +30,13 @@ export function PdfWordEditor() {
   const [scale, setScale] = useState(1);
   const [edit, setEdit] = useState<EditSession | null>(null);
   const [notice, setNotice] = useState<PdfWord | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [passwordFile, setPasswordFile] = useState<File | null>(null);
+  const [passwordValue, setPasswordValue] = useState("");
   const frameRef = useRef<HTMLDivElement>(null);
   const pdfRef = useRef<PDFDocumentProxy | null>(null);
   const bytesRef = useRef<Uint8Array | null>(null);
+  const passwordRef = useRef("");
   const measureRef = useRef<CanvasRenderingContext2D | null>(null);
   const editRef = useRef<EditSession | null>(null);
   const draftRef = useRef("");
@@ -60,7 +74,7 @@ export function PdfWordEditor() {
   }, [pages]);
 
   function goHome() {
-    void pdfRef.current?.destroy();
+    void (pdfRef.current as { destroy?: () => void } | null)?.destroy?.();
     pdfRef.current = null;
     bytesRef.current = null;
     pastRef.current = [];
@@ -79,22 +93,35 @@ export function PdfWordEditor() {
     setStatus("Upload a PDF, then click a word.");
   }
 
-  async function openFile(file: File) {
+  async function openFile(file: File, password = "") {
     setBusy(true);
+    setErrorText(null);
     setStatus("Reading the PDF…");
-    setEdit(null);
-    setNotice(null);
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const original = new Uint8Array(await file.arrayBuffer());
       const body = new FormData();
       body.set("file", file);
+      if (password) body.set("password", password);
       const response = await fetch("/api/pdf-words", { method: "POST", body });
-      const payload = (await response.json()) as { pages?: { width: number; height: number; words: RawWord[] }[]; error?: string };
-      if (!response.ok || !payload.pages) throw new Error(payload.error || "Could not read that PDF.");
+      const payload = (await response.json()) as ExtractPayload;
+      if (!response.ok || payload.error || !payload.pages) {
+        if (payload.error === "encrypted") setPasswordFile(file);
+        setErrorText(payload.message || "Could not open that PDF.");
+        setStatus("");
+        return;
+      }
+      let bytes = original;
+      if (payload.pdfBase64) {
+        const binary = atob(payload.pdfBase64);
+        bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+      }
+      await loadEmbeddedFonts(payload.fonts ?? []);
       const pdfjs = await loadPdfjs();
       const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
       pdfRef.current = pdf;
       bytesRef.current = bytes;
+      passwordRef.current = password;
       const faces = new Set(payload.pages.flatMap((page) => page.words.map((word) => `${word.fontStyle} ${word.fontWeight} 16px "${word.fontFamily}"`)));
       await Promise.all([...faces].map((face) => document.fonts.load(face).catch(() => [])));
       await document.fonts.ready;
@@ -103,18 +130,25 @@ export function PdfWordEditor() {
       pendingRef.current = null;
       sessionRef.current = false;
       setSteps({ undo: 0, redo: 0 });
+      setEdit(null);
+      setNotice(null);
+      setPasswordFile(null);
+      setPasswordValue("");
       setFileName(file.name);
       const opened = payload.pages.map((page, index) => ({
         width: page.width,
         height: page.height,
+        rotation: page.rotation ?? 0,
+        matrix: page.matrix ?? null,
         words: prepareWords(page.words, index, page.width),
       }));
       pagesRef.current = opened;
       setPages(opened);
-      setStatus("Click a word to edit it. Enter keeps the change.");
-    } catch (error) {
-      setPages([]);
-      setStatus(error instanceof Error ? error.message : "Could not open that PDF.");
+      setStatus("");
+      setErrorText(null);
+    } catch {
+      setErrorText("Could not open that PDF.");
+      setStatus("");
     } finally {
       setBusy(false);
     }
@@ -148,6 +182,12 @@ export function PdfWordEditor() {
       );
       pagesRef.current = next;
       setPages(next);
+      if (record === "commit") {
+        const page = next[pageIndex];
+        if (page?.words.some((word) => visualPoint(page.matrix, word.x, word.y + word.height)[1] > page.height - 12)) {
+          setStatus("This paragraph runs past the bottom of the page.");
+        }
+      }
     },
     [measure, remember],
   );
@@ -219,44 +259,55 @@ export function PdfWordEditor() {
   }
 
   async function download() {
-    const pdf = pdfRef.current;
     const bytes = bytesRef.current;
-    if (!pdf || !bytes) return;
+    if (!bytes) return;
+    const edits = pages.flatMap((page, index) =>
+      page.words.filter((word) => wordMoved(word) || word.text !== word.originalText).map((word) => ({
+        page: index,
+        source: word.source,
+        x: word.x,
+        y: word.y,
+        text: word.text,
+        fontSize: word.fontSize,
+        fontFamily: word.fontFamily,
+        fontWeight: word.fontWeight,
+        fontStyle: word.fontStyle,
+        color: word.color,
+        baseline: word.baseline,
+        fontResource: word.fontResource,
+        angle: word.angle,
+        underline: word.underline,
+        underlineOffset: word.underlineOffset,
+        underlineSize: word.underlineSize,
+        underlineColor: word.underlineColor,
+        strike: word.strike,
+        strikeOffset: word.strikeOffset,
+        strikeSize: word.strikeSize,
+        strikeColor: word.strikeColor,
+      })),
+    );
     setBusy(true);
-    setStatus("Building the edited PDF…");
+    setErrorText(null);
+    setStatus(edits.length === 0 ? "Downloading the original PDF…" : "Exporting the edited pages…");
     try {
-      await document.fonts.ready;
-      const { PDFDocument } = await import("pdf-lib");
-      const out = await PDFDocument.create();
-      for (let index = 0; index < pages.length; index += 1) {
-        const source = await pdf.getPage(index + 1);
-        const viewport = source.getViewport({ scale: RENDER });
-        const canvas = document.createElement("canvas");
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const context = canvas.getContext("2d");
-        if (!context) continue;
-        await source.render({ canvas, viewport }).promise;
-        paintEdits(context, pages[index].words, RENDER, null, false);
-        const image = await out.embedPng(canvas.toDataURL("image/png"));
-        const page = out.addPage([pages[index].width, pages[index].height]);
-        page.drawImage(image, { x: 0, y: 0, width: pages[index].width, height: pages[index].height });
-      }
-      const saved = await out.save();
-      const blob = new Blob([new Uint8Array(saved)], { type: "application/pdf" });
+      const payload = edits.length === 0 ? { bytes, warnings: [] as string[] } : await exportEdits(bytes, fileName, edits, passwordRef.current);
+      const blob = new Blob([Uint8Array.from(payload.bytes)], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.download = fileName.replace(/\.pdf$/i, "") + "-edited.pdf";
       link.click();
       URL.revokeObjectURL(url);
-      setStatus("Edited PDF downloaded.");
+      setStatus(payload.warnings.length ? payload.warnings.join(" ") : "Edited PDF downloaded.");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Could not build the PDF.");
+      setErrorText(error instanceof Error ? error.message : "Could not build the PDF.");
+      setStatus("");
     } finally {
       setBusy(false);
     }
   }
+
+  const editingWord = edit ? (pages[edit.page]?.words.find((word) => word.id === edit.id) ?? null) : null;
 
   return (
     <div className="flex h-screen flex-col bg-zinc-100">
@@ -286,7 +337,7 @@ export function PdfWordEditor() {
           </Link>
           <div>
             <h1 className="text-lg font-semibold">PDF word editor</h1>
-            <p className="text-sm text-zinc-600">{fileName ? `${fileName} · ${pages.length} pages` : status}</p>
+            <p className="text-sm text-zinc-600">{fileName ? `${fileName} · ${pages.length} ${pages.length === 1 ? "page" : "pages"}` : "Upload a PDF, then click a word."}</p>
           </div>
         </div>
         <label className="inline-flex cursor-pointer items-center rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm">
@@ -309,7 +360,7 @@ export function PdfWordEditor() {
           variant="outline"
           size="sm"
           title="Undo (Ctrl+Z)"
-          disabled={busy || (steps.undo === 0 && !edit)}
+          disabled={busy || steps.undo === 0}
           onMouseDown={(event) => event.preventDefault()}
           onClick={undo}
         >
@@ -333,12 +384,30 @@ export function PdfWordEditor() {
           Judgment form
         </Link>
       </header>
-      {fileName ? <p className="px-4 py-2 text-sm text-zinc-600">{status} Ctrl+Z undoes. Ctrl+Y or Ctrl+Shift+Z redoes.</p> : null}
-      {notice ? (
-        <p className="px-4 pb-2 text-sm text-zinc-700">
-          {notice.fontFamily} · {notice.fontSize} pt · {faceLabel(notice)} · {ruleColors(notice)}
-          {notice.color}
-        </p>
+      {fileName ? <p className="min-h-6 px-4 pt-2 text-sm text-zinc-700">{styleLine(editingWord ?? notice)}</p> : null}
+      {fileName ? <p className="px-4 pb-1 text-sm text-zinc-500">Ctrl+Z undoes. Ctrl+Y or Ctrl+Shift+Z redoes.</p> : null}
+      {status ? <p className="px-4 pb-1 text-sm text-zinc-600">{status}</p> : null}
+      {errorText ? <p className="px-4 pb-2 text-sm text-red-700">{errorText}</p> : null}
+      {passwordFile ? (
+        <form
+          className="flex items-center gap-2 px-4 pb-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void openFile(passwordFile, passwordValue);
+          }}
+        >
+          <input
+            type="password"
+            value={passwordValue}
+            onChange={(event) => setPasswordValue(event.target.value)}
+            placeholder="PDF password"
+            className="h-8 rounded-md border border-zinc-300 px-2 text-sm"
+            autoFocus
+          />
+          <Button type="submit" size="sm" disabled={busy || passwordValue.length === 0}>
+            Unlock
+          </Button>
+        </form>
       ) : null}
       <div ref={frameRef} className="min-h-0 flex-1 overflow-auto px-4 pb-8">
         {pages.length === 0 ? (
@@ -360,8 +429,9 @@ export function PdfWordEditor() {
         ) : (
           <div className="mx-auto flex w-fit flex-col gap-6">
             {pages.map((page, index) => (
-              <PageSheet
+              <LazyPage
                 key={index}
+                eager={index < 2}
                 pdf={pdfRef.current}
                 pageNumber={index + 1}
                 page={page}
@@ -462,20 +532,30 @@ const PageSheet = memo(function PageSheet({
     const overlay = overlayRef.current;
     const context = overlay?.getContext("2d");
     if (!overlay || !context || overlay.width === 0) return;
-    paintEdits(context, page.words, overlay.width / page.width, edit?.id ?? null, true);
+    paintEdits(context, page.words, overlay.width / page.width, edit?.id ?? null, true, page.matrix);
   }, [page.words, page.width, edit?.id, painted]);
 
   return (
     <article className="relative overflow-hidden bg-white shadow-md" style={{ width, height }} onMouseDown={() => onCommit()}>
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
       <canvas ref={overlayRef} className="absolute inset-0 h-full w-full" />
-      {page.words.map((word) =>
-        edit?.id === word.id ? (
+      {page.words.map((word) => {
+        const box = placeWord(word, page.matrix);
+        const boxStyle = {
+          left: box.x * scale,
+          top: box.y * scale,
+          width: Math.max(box.width * scale, 4),
+          height: Math.max(box.height * scale, word.fontSize * scale * 0.7),
+          transform: box.rotate ? `rotate(${box.angle}deg)` : undefined,
+          transformOrigin: box.rotate ? "0% 80%" : undefined,
+        };
+        return edit?.id === word.id ? (
           <WordInput
             key={word.id}
             word={word}
             scale={scale}
             measure={measure}
+            box={box}
             onDraft={onDraft}
             onCommit={onCommit}
             onCancel={onCancel}
@@ -486,12 +566,7 @@ const PageSheet = memo(function PageSheet({
             type="button"
             aria-label={word.text}
             className="absolute cursor-text hover:bg-blue-500/15"
-            style={{
-              left: word.x * scale,
-              top: word.y * scale,
-              width: Math.max(word.width * scale, 4),
-              height: Math.max(word.height * scale, word.fontSize * scale * 0.7),
-            }}
+            style={boxStyle}
             onMouseDown={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -500,8 +575,8 @@ const PageSheet = memo(function PageSheet({
             onFocus={() => onHover(word)}
             onClick={() => onEdit(word)}
           />
-        ) : null,
-      )}
+        ) : null;
+      })}
     </article>
   );
 }, (prev, next) => prev.page === next.page && prev.scale === next.scale && prev.edit === next.edit && prev.pdf === next.pdf && prev.pageNumber === next.pageNumber && prev.measure === next.measure);
@@ -510,6 +585,7 @@ function WordInput({
   word,
   scale,
   measure,
+  box,
   onDraft,
   onCommit,
   onCancel,
@@ -517,6 +593,7 @@ function WordInput({
   word: PdfWord;
   scale: number;
   measure: Measure;
+  box: { x: number; y: number; width: number; height: number; angle: number; rotate: boolean };
   onDraft: (value: string) => void;
   onCommit: (onlyId?: string) => void;
   onCancel: () => void;
@@ -530,9 +607,11 @@ function WordInput({
       aria-label={`Edit ${word.originalText}`}
       className="absolute z-10 box-border border border-blue-600 bg-white p-0"
       style={{
-        left: word.x * scale,
-        top: word.y * scale - 1,
+        left: box.x * scale,
+        top: box.y * scale - 1,
         width,
+        transform: box.rotate ? `rotate(${box.angle}deg)` : undefined,
+        transformOrigin: box.rotate ? "0% 80%" : undefined,
         height: Math.max(word.height * scale, word.fontSize * scale),
         font: fontCss(word, word.fontSize * scale),
         color: word.color,
@@ -562,34 +641,56 @@ function WordInput({
   );
 }
 
-function paintEdits(context: CanvasRenderingContext2D, words: PdfWord[], renderScale: number, editingId: string | null, clear: boolean) {
+function paintEdits(
+  context: CanvasRenderingContext2D,
+  words: PdfWord[],
+  renderScale: number,
+  editingId: string | null,
+  clear: boolean,
+  matrix: Matrix | null,
+) {
   if (clear) context.clearRect(0, 0, context.canvas.width, context.canvas.height);
   const moved = words.filter((word) => !word.pinned && (wordMoved(word) || word.id === editingId));
   if (moved.length === 0) return;
   context.fillStyle = "#ffffff";
+  const cleared: { x: number; y: number; width: number; height: number }[] = [];
   for (const word of moved) {
     const pad = 1.4;
-    context.fillRect(
-      (word.source.x - pad) * renderScale,
-      (word.source.y - pad) * renderScale,
-      (word.source.width + pad * 2) * renderScale,
-      (word.source.height + pad * 2) * renderScale,
-    );
+    const source = visualBox(matrix, word.source.x - pad, word.source.y - pad, word.source.width + pad * 2, word.source.height + pad * 2);
+    cleared.push(source);
+    context.fillRect(source.x * renderScale, source.y * renderScale, source.width * renderScale, source.height * renderScale);
   }
-  for (const word of moved) {
-    if (word.id === editingId || word.text === "") continue;
+  const covered = words.filter((word) => {
+    if (!word.text.trim() || word.pinned || moved.includes(word)) return false;
+    const box = visualBox(matrix, word.x, word.y, word.width, word.height);
+    return cleared.some((source) => box.x < source.x + source.width && box.x + box.width > source.x && box.y < source.y + source.height && box.y + box.height > source.y);
+  });
+  for (const word of [...moved, ...covered]) {
+    if (word.text === "") continue;
     context.font = fontCss(word, word.fontSize * renderScale);
     context.fillStyle = word.color;
     context.textBaseline = "alphabetic";
     const baseline = word.baseline || word.fontSize * 0.8;
-    context.fillText(word.text, word.x * renderScale, (word.y + baseline) * renderScale);
+    const angle = visualAngle(matrix, word.angle || 0);
+    const [x, y] = visualPoint(matrix, word.x, word.y + baseline);
+    context.save();
+    context.translate(x * renderScale, y * renderScale);
+    context.rotate((angle * Math.PI) / 180);
+    context.fillText(word.text, 0, 0);
+    context.restore();
   }
   const visible = moved.filter((word) => word.id !== editingId);
-  drawRules(context, visible, renderScale, "underline");
-  drawRules(context, visible, renderScale, "strike");
+  drawRules(context, visible, renderScale, "underline", matrix);
+  drawRules(context, visible, renderScale, "strike", matrix);
 }
 
-function drawRules(context: CanvasRenderingContext2D, words: PdfWord[], renderScale: number, kind: "underline" | "strike") {
+function drawRules(
+  context: CanvasRenderingContext2D,
+  words: PdfWord[],
+  renderScale: number,
+  kind: "underline" | "strike",
+  matrix: Matrix | null,
+) {
   const rows = words
     .filter((word) => word.text && (kind === "underline" ? word.underline : word.strike))
     .sort((a, b) => a.y - b.y || a.x - b.x);
@@ -605,12 +706,19 @@ function drawRules(context: CanvasRenderingContext2D, words: PdfWord[], renderSc
     const sameLine = Math.abs(first.y - first.source.y) < 2;
     const left =
       kind === "underline" && sameLine && first.underlineLeft != null ? Math.min(first.x, first.underlineLeft) : first.x;
+    const laterText = words.some((word) => word.underlineRight === first.underlineRight && word.x > last.x + last.width + 1);
     const right =
-      kind === "underline" && sameLine && first.underlineRight != null
+      kind === "underline" && sameLine && first.underlineRight != null && !laterText
         ? Math.max(last.x + last.width, first.underlineRight)
         : last.x + last.width;
-    context.fillStyle = ruleColor(first, kind);
-    context.fillRect(left * renderScale, y - thickness / 2, (right - left) * renderScale, thickness);
+    context.strokeStyle = ruleColor(first, kind);
+    context.lineWidth = thickness;
+    const [x0, y0] = visualPoint(matrix, left, y / renderScale);
+    const [x1, y1] = visualPoint(matrix, right, y / renderScale);
+    context.beginPath();
+    context.moveTo(x0 * renderScale, y0 * renderScale);
+    context.lineTo(x1 * renderScale, y1 * renderScale);
+    context.stroke();
     run = [];
   };
   for (const word of rows) {
@@ -659,15 +767,90 @@ function faceLabel(word: { fontWeight: number; fontStyle: string; underline?: bo
 
 function clonePages(pages: PageModel[]): PageModel[] {
   return pages.map((page) => ({
-    width: page.width,
-    height: page.height,
+    ...page,
     words: page.words.map((word) => ({ ...word, source: { ...word.source } })),
   }));
 }
 
 function fontCss(word: { fontStyle: string; fontWeight: number; fontFamily: string }, size: number) {
-  const generic = /times|garamond/i.test(word.fontFamily) ? "serif" : "sans-serif";
-  return `${word.fontStyle} ${word.fontWeight} ${size}px "${word.fontFamily}", ${generic}`;
+  const family = word.fontFamily.toLowerCase();
+  const generic = /courier|mono|consolas|code/.test(family)
+    ? "monospace"
+    : /times|garamond|dejavu|georgia|cambria|liberation serif|serif/.test(family)
+      ? "serif"
+      : "sans-serif";
+  return `${word.fontStyle} ${word.fontWeight} ${size}px "${word.fontFamily}", "Nirmala UI", "Segoe UI Emoji", ${generic}`;
+}
+
+function styleLine(word: PdfWord | null) {
+  if (!word) return "\u00a0";
+  return `${word.fontFamily} · ${word.fontSize} pt · ${faceLabel(word)} · ${ruleColors(word)}${word.color}`;
+}
+
+function placeWord(word: PdfWord, matrix: Matrix | null) {
+  const angle = visualAngle(matrix, word.angle || 0);
+  if (isOffAxis(word.angle || 0) || isOffAxis(angle)) {
+    const baseline = word.baseline || word.fontSize * 0.8;
+    const [x, y] = visualPoint(matrix, word.x, word.y + baseline);
+    return { x, y: y - baseline, width: Math.max(word.width, 4), height: Math.max(word.height, word.fontSize), angle, rotate: true };
+  }
+  return { ...visualBox(matrix, word.x, word.y, Math.max(word.width, 4), Math.max(word.height, word.fontSize * 0.7)), angle: 0, rotate: false };
+}
+
+function LazyPage({ eager, page, ...props }: { eager: boolean; page: PageModel } & Omit<Parameters<typeof PageSheet>[0], "page">) {
+  const [shown, setShown] = useState(eager);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || eager) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setShown(true);
+        else setShown(false);
+      },
+      { rootMargin: "800px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [eager]);
+  const width = page.width * props.scale;
+  const height = page.height * props.scale;
+  return (
+    <div ref={ref} style={{ width, height }}>
+      {shown ? <PageSheet {...props} page={page} /> : null}
+    </div>
+  );
+}
+
+async function loadEmbeddedFonts(fonts: { fontFamily: string; fontWeight: number; fontStyle: string; data: string }[]) {
+  await Promise.all(
+    fonts.map(async (font) => {
+      try {
+        const face = new FontFace(font.fontFamily, `url(data:font/ttf;base64,${font.data})`, {
+          weight: String(font.fontWeight),
+          style: font.fontStyle === "italic" ? "italic" : "normal",
+        });
+        await face.load();
+        document.fonts.add(face);
+      } catch {
+        /* a subset the browser cannot decode falls back to the family stack */
+      }
+    }),
+  );
+}
+
+async function exportEdits(bytes: Uint8Array, name: string, edits: unknown[], password: string) {
+  const body = new FormData();
+  body.set("file", new File([Uint8Array.from(bytes)], name, { type: "application/pdf" }));
+  body.set("edits", JSON.stringify(edits));
+  if (password) body.set("password", password);
+  const response = await fetch("/api/pdf-export", { method: "POST", body });
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+    throw new Error(payload?.message || "Could not build the PDF.");
+  }
+  const warnings = JSON.parse(decodeURIComponent(response.headers.get("X-Export-Warnings") || "%5B%5D")) as string[];
+  return { bytes: new Uint8Array(await response.arrayBuffer()), warnings };
 }
 
 async function loadPdfjs() {

@@ -19,30 +19,54 @@ export async function POST(request: Request) {
   try {
     await writeFile(pdfPath, Buffer.from(await file.arrayBuffer()));
     const script = path.join(process.cwd(), "scripts", "extract-pdf-words.py");
-    const stdout = await runPython(script, pdfPath);
-    return NextResponse.json(JSON.parse(stdout));
+    const password = String(form.get("password") || "");
+    const result = await runPython(script, pdfPath, password);
+    const payload = parsePayload(result.stdout);
+    if (!payload) {
+      console.error(result.stderr);
+      return NextResponse.json({ error: "unknown", message: "Could not read that PDF." }, { status: 500 });
+    }
+    if (payload.error) {
+      console.error(result.stderr);
+      return NextResponse.json({ error: payload.error, message: payload.message }, { status: statusFor(payload.error) });
+    }
+    return NextResponse.json(payload);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not read that PDF.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error(error);
+    return NextResponse.json({ error: "unknown", message: "Could not read that PDF." }, { status: 500 });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-function runPython(script: string, pdfPath: string) {
-  return new Promise<string>((resolve, reject) => {
-    const child = spawn("python", [script, pdfPath], { windowsHide: true });
+function statusFor(code: string) {
+  if (code === "not_pdf") return 415;
+  if (code === "encrypted") return 401;
+  if (code === "damaged" || code === "no_text") return 422;
+  return 500;
+}
+
+function parsePayload(stdout: string): { error?: string; message?: string } | null {
+  try {
+    return JSON.parse(stdout) as { error?: string; message?: string };
+  } catch {
+    return null;
+  }
+}
+
+function runPython(script: string, pdfPath: string, password: string) {
+  return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn("python", [script, pdfPath], {
+      windowsHide: true,
+      env: { ...process.env, PDF_PASSWORD: password },
+    });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
     child.on("error", () => reject(new Error("Python is not available, so the PDF words could not be read.")));
     child.on("close", (code) => {
-      if (code !== 0) {
-        reject(new Error(Buffer.concat(err).toString("utf8").trim() || "Could not read the words in that PDF."));
-        return;
-      }
-      resolve(Buffer.concat(out).toString("utf8"));
+      resolve({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
     });
   });
 }
