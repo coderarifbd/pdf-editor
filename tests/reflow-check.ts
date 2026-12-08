@@ -237,10 +237,98 @@ function captionStaysCentered() {
   console.log("caption ok");
 }
 
+function overflowJoinsNextLine() {
+  const lineOf = (items: { text: string; x: number; width: number }[], y: number, block: number, line: number, limitRight: number) =>
+    items.map((item, index) => word({
+      text: item.text, x: item.x, y, width: item.width, fontSize: 11, height: 12, baseline: 9,
+      limitRight, limitLeft: 72, spaceBefore: index > 0, block, line,
+    }));
+  const raw: RawWord[] = [
+    ...lineOf([{ text: "Today", x: 72, width: 40 }, { text: "drafting", x: 116, width: 400 }], 469.5, 11, 0, 543),
+    ...lineOf([{ text: "text", x: 72, width: 30 }, { text: "ensuring", x: 106, width: 410 }], 484, 11, 1, 543),
+    ...lineOf([
+      { text: "the", x: 72, width: 16 },
+      { text: "final", x: 91, width: 20 },
+      { text: "PDF", x: 114, width: 22 },
+      { text: "matches", x: 139, width: 42 },
+      { text: "court's", x: 184, width: 49 },
+      { text: "exact", x: 236.6, width: 29.3 },
+      { text: "formatting", x: 269, width: 52 },
+      { text: "standards.", x: 324, width: 50 },
+      { text: "This", x: 377, width: 22 },
+      { text: "is", x: 402, width: 10 },
+      { text: "slow,", x: 415, width: 24 },
+      { text: "error-prone,", x: 442, width: 50 },
+      { text: "and", x: 495, width: 16 },
+    ], 498.6, 11, 2, 543),
+    ...lineOf([{ text: "doesn't", x: 72, width: 36 }, { text: "scale.", x: 111, width: 28 }], 513.1, 12, 0, 543),
+    ...lineOf([{ text: "How", x: 72, width: 28 }], 541.7, 13, 0, 158),
+  ];
+  let words = prepareWords(raw, 0, 612);
+  const exact = words.find((item) => item.text === "exact");
+  const tail = words.find((item) => item.text === "doesn't");
+  const how = words.find((item) => item.text === "How");
+  if (!exact || !tail || !how) fail("missing paragraph words");
+  if (exact.block !== tail.block) fail("the short last line was not part of the paragraph");
+  if (exact.block === how.block) fail("the heading was absorbed into the paragraph");
+  const tailY = tail.source.y;
+  words = editWord(words, exact.id, "exactffdfsdfddasfdf", 612, measure, true);
+  const overflow = words.find((item) => item.text === "error-prone,");
+  const joined = words.find((item) => item.text === "doesn't");
+  const heading = words.find((item) => item.text === "How");
+  if (!overflow || !joined || !heading) fail("overflow lost a word");
+  if (Math.abs(overflow.y - tailY) > 1) fail(`overflow created a line at ${overflow.y}, next line is ${tailY}`);
+  if (Math.abs(joined.y - overflow.y) > 1) fail("overflow did not join the next line");
+  if (joined.x < overflow.x) fail("the next line stayed in front of the overflow");
+  if (Math.abs(heading.y - 541.7) > 1) fail(`heading moved to ${heading.y}`);
+  console.log("overflow join ok", overflow.y.toFixed(1));
+}
+
+function lineBreakKeepsSpace() {
+  const lineOf = (items: { text: string; x: number; width: number }[], y: number, block: number, limitLeft: number) =>
+    items.map((item, index) => word({
+      text: item.text, x: item.x, y, width: item.width, fontSize: 12, height: 15, baseline: 10,
+      limitRight: 543, limitLeft, spaceBefore: index > 0, block, line: 0,
+    }));
+  const raw: RawWord[] = [
+    ...lineOf([{ text: "The", x: 108, width: 28 }, { text: "filed", x: 140, width: 380 }], 315, 1, 108),
+    ...lineOf([
+      { text: "we", x: 72, width: 18 },
+      { text: "then", x: 94, width: 32 },
+      { text: "filed", x: 130, width: 36 },
+      { text: "motion", x: 170, width: 330 },
+      { text: "referred", x: 504, width: 36 },
+    ], 342, 2, 72),
+    ...lineOf([
+      { text: "to", x: 72, width: 12 },
+      { text: "Magistrate", x: 88, width: 70 },
+      { text: "Recommendation,", x: 380, width: 100 },
+      { text: "[ECF", x: 510, width: 28 },
+    ], 369, 3, 72),
+    ...lineOf([{ text: "No", x: 72, width: 16 }, { text: "34].", x: 92, width: 24 }], 396, 4, 72),
+  ];
+  let words = prepareWords(raw, 0, 612);
+  const target = words.find((item) => item.text === "Recommendation,");
+  if (!target) fail("missing recommendation");
+  words = editWord(words, target.id, "Recommendation,dfadf", 612, measure, true);
+  const referred = words.find((item) => item.text === "referred");
+  const to = words.find((item) => item.text === "to");
+  const ecf = words.find((item) => item.text === "[ECF");
+  const no = words.find((item) => item.text === "No");
+  const margin = words.find((item) => item.text === "we");
+  if (!referred || !to || !ecf || !no || !margin) fail("line break lost a word");
+  if (margin.x > 80) fail(`wrapped line kept the first-line indent at ${margin.x}`);
+  if (Math.abs(referred.y - to.y) < 1 && to.x < referred.x + referred.width + 2) fail("referredto has no space");
+  if (Math.abs(ecf.y - no.y) < 1 && no.x < ecf.x + ecf.width + 2) fail("ECFNo has no space");
+  console.log("line break space ok", margin.x.toFixed(1));
+}
+
 columnWrap();
 justified();
 spacingAndBaseline();
 signatureRoom();
 doubleSpacedLeading();
 captionStaysCentered();
+overflowJoinsNextLine();
+lineBreakKeepsSpace();
 console.log("reflow checks passed");

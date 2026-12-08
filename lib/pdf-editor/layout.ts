@@ -135,6 +135,13 @@ function assignParagraphs(words: PdfWord[], pageWidth: number) {
   const flush = () => {
     if (group.length === 0) return;
     group.forEach((line, index) => {
+      // A line break inside a paragraph is a space. The first word of the next
+      // line has none stored, so pulling it up used to glue it to the word above.
+      const head = line[0];
+      const previous = group[index - 1];
+      const hyphenated = /[A-Za-z]-$/.test(previous?.[previous.length - 1]?.text.trim() ?? "");
+      const glued = /^[,.;:%)\]\}’”']/.test(head?.text.trim() ?? "");
+      if (index > 0 && head && !head.spaceBefore && !hyphenated && !glued) head.spaceBefore = true;
       for (const word of line) {
         word.block = paragraph;
         word.line = index;
@@ -245,7 +252,8 @@ function sameParagraph(group: PdfWord[][], next: PdfWord[], pageWidth: number, l
   if (!matchesPage && !singleSpaced) return false;
   const previousRight = lineRight(previous);
   const contentRight = Math.min(pageWidth - 36, ...group.map(columnEdge));
-  const full = previousRight >= contentRight - 24 && previousRight > lineLeft(previous) + size * 8;
+  // A line can end a little short of the margin and still continue the paragraph.
+  const full = previousRight >= contentRight - Math.max(42, size * 3.4) && previousRight > lineLeft(previous) + size * 8;
   if (!full) return false;
   const nextLeft = lineLeft(next);
   const anchorLeft = group.length === 1 ? lineLeft(group[0]) : Math.min(...group.slice(1).map(lineLeft));
@@ -414,7 +422,15 @@ function reflowBlock(list: PdfWord[], delta: number, pageWidth: number, measure:
   const firstWords = ordered.filter((word) => word.line === firstLine);
   const firstLeft = Math.min(...firstWords.map((word) => word.source.x));
   const bodyLeft = Math.min(...alive.map((word) => word.limitLeft ?? word.source.x));
-  const continuation = listBodyLeft(firstWords.filter((word) => word.text.trim()));
+  const later = ordered.filter((word) => word.line !== firstLine && word.text.trim());
+  const firstToken = firstWords.find((word) => word.text.trim());
+  // A list keeps the body indent. Any other paragraph keeps the first-line indent
+  // on the first line only; wrapped lines go back to the margin the next lines used.
+  const continuation = firstToken && isListMarker(firstToken.text)
+    ? listBodyLeft(firstWords.filter((word) => word.text.trim()))
+    : later.length > 0
+      ? Math.min(...later.map((word) => word.source.x))
+      : firstLeft;
   const align = alive.find((word) => word.align)?.align ?? "left";
   const anchor = alive.reduce((best, word) => (word.fontSize > best.fontSize ? word : best), alive[0]);
   let baselineY = anchor.source.y + (anchor.baseline || anchor.fontSize * 0.8) - (anchor.rise || 0) + delta;
