@@ -41,13 +41,14 @@ export function prepareOrderHtml(html: string, fileUrls = true): string {
     `<style>\n${css}\n</style>`,
   );
   if (fileUrls) {
-    for (const relative of [
-      "public/assets/signatures/roy-k-altman.png",
-      "public/assets/stamps/gpo.png",
-    ]) {
-      const urlPath = `/${relative.slice("public/".length).replaceAll("\\", "/")}`;
-      prepared = prepared.replaceAll(urlPath, fileHref(path.join(root, relative)));
-    }
+    prepared = prepared.replaceAll(
+      "/assets/signatures/roy-k-altman.png",
+      fileHref(path.join(root, "public/assets/signatures/roy-k-altman.png")),
+    );
+    prepared = prepared.replaceAll(
+      "/assets/stamps/gpo.png",
+      fileHref(path.join(root, "public/assets/stamps/gpo.png")),
+    );
   }
   return prepared;
 }
