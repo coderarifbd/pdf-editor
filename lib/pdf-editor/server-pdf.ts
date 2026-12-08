@@ -1,4 +1,4 @@
-import { getDocument, PasswordResponses } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { getDocument, OPS, PasswordResponses } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import type { RawWord } from "@/lib/pdf-editor/layout";
 
@@ -48,12 +48,13 @@ export async function extractPdfWords(bytes: Uint8Array, password = ""): Promise
       const width = view[2] - view[0];
       const height = view[3] - view[1];
       const content = await page.getTextContent();
+      const colors = await readFillColors(page);
       pages.push({
         width,
         height,
         rotation: page.rotate || 0,
         matrix: null,
-        words: wordsOnPage(content.items as TextItem[], content.styles, width, height),
+        words: wordsOnPage(content.items as TextItem[], content.styles, width, height, colors),
       });
     }
     if (!pages.some((page) => page.words.length > 0)) {
@@ -137,9 +138,11 @@ function wordsOnPage(
   styles: Record<string, { ascent?: number; descent?: number; fontFamily?: string }>,
   pageWidth: number,
   pageHeight: number,
+  colors: ColorCursor,
 ) {
   const words: RawWord[] = [];
   for (const item of items) {
+    const color = colors.take(item.str || "");
     if (!item.str?.trim()) continue;
     const style = styles[item.fontName] ?? {};
     const fontSize = Math.hypot(item.transform[0] || 0, item.transform[1] || 0) || item.height || 12;
@@ -171,7 +174,7 @@ function wordsOnPage(
         fontFamily: face.fontFamily,
         fontWeight: face.fontWeight,
         fontStyle: face.fontStyle,
-        color: "#000000",
+        color,
         block: 0,
         line: 0,
         baseline: round(baseline),
@@ -193,6 +196,61 @@ function wordsOnPage(
     previous = word.y;
   }
   return words;
+}
+
+type ColorCursor = { take(fragment: string): string };
+
+async function readFillColors(page: { getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[] }> }): Promise<ColorCursor> {
+  try {
+    const list = await page.getOperatorList();
+    let fill = "#000000";
+    const stack: string[] = [];
+    let source = "";
+    const colors: string[] = [];
+    for (let index = 0; index < list.fnArray.length; index += 1) {
+      const fn = list.fnArray[index];
+      const args = list.argsArray[index] as unknown[] | undefined;
+      if (fn === OPS.save) stack.push(fill);
+      else if (fn === OPS.restore) fill = stack.pop() ?? "#000000";
+      else if (fn === OPS.setFillRGBColor) {
+        const next = args?.[0];
+        if (typeof next === "string" && /^#[0-9a-fA-F]{6}$/.test(next)) fill = next.toLowerCase();
+      } else if (fn === OPS.showText) {
+        const text = glyphText(args?.[0]);
+        source += text;
+        for (let char = 0; char < text.length; char += 1) colors.push(fill);
+      }
+    }
+    let cursor = 0;
+    return {
+      take(fragment) {
+        if (!fragment) return "#000000";
+        let at = source.startsWith(fragment, cursor) ? cursor : source.indexOf(fragment, cursor);
+        if (at < 0 || (at !== cursor && at - cursor > 12)) return "#000000";
+        let color = "#000000";
+        for (let index = at; index < at + fragment.length; index += 1) {
+          if (!/\s/.test(fragment[index - at] || "")) {
+            color = colors[index] || "#000000";
+            break;
+          }
+        }
+        cursor = at + fragment.length;
+        return color;
+      },
+    };
+  } catch {
+    return { take: () => "#000000" };
+  }
+}
+
+function glyphText(glyphs: unknown) {
+  if (!Array.isArray(glyphs)) return "";
+  let text = "";
+  for (const glyph of glyphs) {
+    if (typeof glyph === "string") text += glyph;
+    else if (glyph && typeof glyph === "object" && "unicode" in glyph) text += String((glyph as { unicode?: string }).unicode || "");
+  }
+  return text;
 }
 
 function cover(page: PDFPage, edit: Edit, pageHeight: number) {

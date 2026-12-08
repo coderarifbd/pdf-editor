@@ -1,3 +1,3 @@
 declare module "pdfjs-dist/legacy/build/pdf.mjs" {
-  export { getDocument, PasswordResponses } from "pdfjs-dist";
+  export { getDocument, OPS, PasswordResponses } from "pdfjs-dist";
 }
