@@ -166,13 +166,21 @@ function wordsOnPage(
     const baseline = ascent * fontSize;
     const chars = Math.max(item.str.length, 1);
     const average = item.width / chars;
+    const parts = item.str.split(/(\s+)/).filter(Boolean);
+    const hasPaint = paint.advances.length === item.str.length;
+    const rawWidths = !hasPaint ? parts.map(proportionalWidth) : null;
+    const rawTotal = rawWidths ? rawWidths.reduce((total, value) => total + value, 0) : 0;
     let cursor = item.transform[4];
     let pendingSpace = false;
     let charIndex = 0;
-    for (const part of item.str.split(/(\s+)/)) {
-      if (!part) continue;
-      const slice = paint.advances.slice(charIndex, charIndex + part.length);
-      const width = slice.length === part.length ? slice.reduce((total, value) => total + value, 0) : part.length * average;
+    for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+      const part = parts[partIndex];
+      const slice = hasPaint ? paint.advances.slice(charIndex, charIndex + part.length) : [];
+      const width = hasPaint
+        ? slice.reduce((total, value) => total + value, 0)
+        : rawWidths && rawTotal > 0
+          ? (rawWidths[partIndex] / rawTotal) * item.width
+          : part.length * average;
       charIndex += part.length;
       if (/^\s+$/.test(part)) {
         cursor += width;
@@ -214,6 +222,21 @@ function wordsOnPage(
   return words;
 }
 
+// Proportional fallback when a PDF text item has no per-glyph advances
+// (common on subsetted CID fonts), so spaces do not steal width from words.
+function proportionalWidth(text: string) {
+  let total = 0;
+  for (const char of text) {
+    if (char === " ") total += 0.34;
+    else if (/[ilI.,;:'!|[\]()]/.test(char)) total += 0.42;
+    else if (/[MWmw]/.test(char)) total += 1.25;
+    else if (/[A-Z]/.test(char)) total += 0.95;
+    else if (/[0-9]/.test(char)) total += 0.72;
+    else total += 0.68;
+  }
+  return Math.max(total, 0.2);
+}
+
 type TextCursor = { take(fragment: string, itemWidth: number): { color: string; font: string; advances: number[] } };
 
 type PaintPage = {
@@ -221,7 +244,7 @@ type PaintPage = {
   commonObjs: { get(name: string): { data?: Uint8Array; bold?: boolean; italic?: boolean } };
 };
 
-type FontTraits = { bold: boolean; italic: boolean };
+type FontTraits = { bold: boolean; italic: boolean; measure?: (text: string) => number };
 
 // pdf.js does not expose bold/italic for embedded fonts, so read them from the
 // font program itself (its name and OS/2 weight class).
@@ -229,22 +252,34 @@ function fontTraits(bytes: Uint8Array, face: { bold?: boolean; italic?: boolean 
   let name = "";
   let weight = 400;
   let angle = 0;
+  let measure: ((text: string) => number) | undefined;
   try {
     const parsed = fontkit.create(Buffer.from(bytes)) as unknown as {
       fullName?: string;
       postscriptName?: string;
       italicAngle?: number;
       "OS/2"?: { usWeightClass?: number };
+      layout?: (text: string) => { advanceWidth?: number };
     };
     name = `${parsed.fullName ?? ""} ${parsed.postscriptName ?? ""}`;
     weight = parsed["OS/2"]?.usWeightClass ?? 400;
     angle = parsed.italicAngle ?? 0;
+    if (typeof parsed.layout === "function") {
+      measure = (text: string) => {
+        try {
+          return parsed.layout!(text)?.advanceWidth ?? 0;
+        } catch {
+          return 0;
+        }
+      };
+    }
   } catch {
     name = "";
   }
   return {
     bold: face.bold === true || weight >= 600 || /bold|black|semibold|demi|heavy/i.test(name),
     italic: face.italic === true || angle !== 0 || /italic|oblique/i.test(name),
+    measure,
   };
 }
 
@@ -353,9 +388,8 @@ async function readPagePaint(page: PaintPage): Promise<{ cursor: TextCursor; fon
   }
 }
 
-function fallbackPaint(fragment: string, itemWidth: number) {
-  const each = fragment.length > 0 && itemWidth > 0 ? itemWidth / fragment.length : 0;
-  return { color: "#000000", font: "", advances: Array.from({ length: fragment.length }, () => each) };
+function fallbackPaint(_fragment: string, _itemWidth: number) {
+  return { color: "#000000", font: "", advances: [] as number[] };
 }
 
 async function fontFiles(bytes: Uint8Array, pages: number[]) {
