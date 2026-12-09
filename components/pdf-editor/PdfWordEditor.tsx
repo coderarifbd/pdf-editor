@@ -1107,7 +1107,10 @@ function fontCss(word: { fontStyle: string; fontWeight: number; fontFamily: stri
     : /times|garamond|dejavu|georgia|cambria|liberation serif|serif/.test(family)
       ? "serif"
       : "sans-serif";
-  const names = word.fontResource ? `"${word.fontResource}", "${word.fontFamily}"` : `"${word.fontFamily}"`;
+  // Standard families have every glyph locally; putting a subsetted PDF font
+  // resource ahead of them mixes glyphs from two fonts and causes overlaps.
+  const standard = /^(times new roman|helvetica|arial|courier|courier new|garamond|georgia|cambria|calibri|liberation sans|liberation serif)$/.test(family);
+  const names = word.fontResource && !standard ? `"${word.fontResource}", "${word.fontFamily}"` : `"${word.fontFamily}"`;
   return `${word.fontStyle} ${word.fontWeight} ${size}px ${names}, "Nirmala UI", "Segoe UI Emoji", ${generic}`;
 }
 
