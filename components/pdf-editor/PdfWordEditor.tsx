@@ -51,7 +51,32 @@ export function PdfWordEditor() {
   const [replaceText, setReplaceText] = useState("");
   const [findCursor, setFindCursor] = useState(0);
   const findRef = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState<{ url: string; warnings: string[] } | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
   editRef.current = edit;
+
+  const closePreview = useCallback(() => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setPreview(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!preview) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closePreview();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [preview, closePreview]);
 
   const measure = useCallback<Measure>((word) => {
     if (!measureRef.current) {
@@ -78,6 +103,7 @@ export function PdfWordEditor() {
   }, [pages]);
 
   function goHome() {
+    closePreview();
     void (pdfRef.current as { destroy?: () => void } | null)?.destroy?.();
     pdfRef.current = null;
     bytesRef.current = null;
@@ -101,6 +127,7 @@ export function PdfWordEditor() {
   }
 
   async function openFile(file: File, password = "") {
+    closePreview();
     setBusy(true);
     setErrorText(null);
     setStatus("Reading the PDF…");
@@ -332,9 +359,9 @@ export function PdfWordEditor() {
     applyText(current.page, current.id, text, true, "commit");
   }
 
-  async function download() {
+  async function buildEditedPdf() {
     const bytes = bytesRef.current;
-    if (!bytes) return;
+    if (!bytes) return null;
     const edits = pages.flatMap((page, index) =>
       page.words.filter((word) => wordMoved(word) || word.text !== word.originalText).map((word) => ({
         page: index,
@@ -361,17 +388,50 @@ export function PdfWordEditor() {
         strikeColor: word.strikeColor,
       })),
     );
+    const payload = edits.length === 0 ? { bytes, warnings: [] as string[] } : await exportEdits(bytes, fileName, edits, passwordRef.current);
+    return { ...payload, hasEdits: edits.length > 0 };
+  }
+
+  function triggerDownload(url: string) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName.replace(/\.pdf$/i, "") + "-edited.pdf";
+    link.click();
+  }
+
+  async function openPreview() {
+    if (!bytesRef.current) return;
     setBusy(true);
     setErrorText(null);
-    setStatus(edits.length === 0 ? "Downloading the original PDF…" : "Exporting the edited pages…");
+    setStatus("Building PDF preview…");
     try {
-      const payload = edits.length === 0 ? { bytes, warnings: [] as string[] } : await exportEdits(bytes, fileName, edits, passwordRef.current);
+      const payload = await buildEditedPdf();
+      if (!payload) return;
       const blob = new Blob([Uint8Array.from(payload.bytes)], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = fileName.replace(/\.pdf$/i, "") + "-edited.pdf";
-      link.click();
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = url;
+      setPreview({ url, warnings: payload.warnings });
+      setStatus("");
+    } catch (error) {
+      setErrorText(error instanceof Error ? error.message : "Could not build the PDF preview.");
+      setStatus("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function download() {
+    if (!bytesRef.current) return;
+    setBusy(true);
+    setErrorText(null);
+    setStatus("Exporting the edited pages…");
+    try {
+      const payload = await buildEditedPdf();
+      if (!payload) return;
+      const blob = new Blob([Uint8Array.from(payload.bytes)], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      triggerDownload(url);
       URL.revokeObjectURL(url);
       setStatus(payload.warnings.length ? payload.warnings.join(" ") : "Edited PDF downloaded.");
     } catch (error) {
@@ -455,6 +515,9 @@ export function PdfWordEditor() {
           onClick={redo}
         >
           Redo
+        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy || pages.length === 0} onClick={() => void openPreview()}>
+          Preview PDF
         </Button>
         <Button type="button" size="sm" disabled={busy || pages.length === 0} onClick={() => void download()}>
           Download PDF
@@ -600,6 +663,32 @@ export function PdfWordEditor() {
           </div>
         )}
       </div>
+      {preview ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="PDF preview"
+          className="fixed inset-0 z-50 flex flex-col bg-zinc-950/70 p-4"
+        >
+          <div className="mx-auto flex h-full w-full max-w-5xl flex-col overflow-hidden rounded-lg bg-white shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-900">Download preview — {fileName}</h2>
+                {preview.warnings.length ? <p className="text-xs text-amber-700">{preview.warnings.join(" ")}</p> : null}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" size="sm" onClick={() => triggerDownload(preview.url)}>
+                  Download PDF
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={closePreview}>
+                  Close
+                </Button>
+              </div>
+            </div>
+            <iframe src={preview.url} title="Edited PDF preview" className="h-full w-full flex-1 bg-zinc-200" />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

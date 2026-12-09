@@ -62,7 +62,7 @@ export async function extractPdfWords(bytes: Uint8Array, password = ""): Promise
         height,
         rotation: page.rotate || 0,
         matrix: null,
-        words: wordsOnPage(content.items as TextItem[], content.styles, width, height, paint.cursor),
+        words: wordsOnPage(content.items as TextItem[], content.styles, width, height, paint.cursor, paint.traits),
       });
     }
     if (!pages.some((page) => page.words.length > 0)) {
@@ -139,6 +139,7 @@ function wordsOnPage(
   pageWidth: number,
   pageHeight: number,
   colors: TextCursor,
+  traits: Map<string, FontTraits>,
 ) {
   const words: RawWord[] = [];
   for (const item of items) {
@@ -149,6 +150,7 @@ function wordsOnPage(
     const ascent = ratio(style.ascent, 0.8);
     const descent = ratio(style.descent, -0.2);
     const face = faceFrom(style.fontFamily || "");
+    const trait = paint.font ? traits.get(paint.font) : undefined;
     const y = pageHeight - item.transform[5] - ascent * fontSize;
     const height = Math.max((ascent - descent) * fontSize, fontSize * 0.8);
     const baseline = ascent * fontSize;
@@ -175,8 +177,8 @@ function wordsOnPage(
         height: round(height),
         fontSize: round(fontSize),
         fontFamily: face.fontFamily,
-        fontWeight: face.fontWeight,
-        fontStyle: face.fontStyle,
+        fontWeight: trait ? (trait.bold ? 700 : 400) : face.fontWeight,
+        fontStyle: trait ? (trait.italic ? "italic" : "normal") : face.fontStyle,
         color: paint.color,
         fontResource: paint.font || undefined,
         block: 0,
@@ -209,8 +211,35 @@ type PaintPage = {
   commonObjs: { get(name: string): { data?: Uint8Array; bold?: boolean; italic?: boolean } };
 };
 
-async function readPagePaint(page: PaintPage): Promise<{ cursor: TextCursor; fonts: EmbeddedFace[] }> {
-  const blank = { cursor: { take: fallbackPaint }, fonts: [] as EmbeddedFace[] };
+type FontTraits = { bold: boolean; italic: boolean };
+
+// pdf.js does not expose bold/italic for embedded fonts, so read them from the
+// font program itself (its name and OS/2 weight class).
+function fontTraits(bytes: Uint8Array, face: { bold?: boolean; italic?: boolean }): FontTraits {
+  let name = "";
+  let weight = 400;
+  let angle = 0;
+  try {
+    const parsed = fontkit.create(Buffer.from(bytes)) as unknown as {
+      fullName?: string;
+      postscriptName?: string;
+      italicAngle?: number;
+      "OS/2"?: { usWeightClass?: number };
+    };
+    name = `${parsed.fullName ?? ""} ${parsed.postscriptName ?? ""}`;
+    weight = parsed["OS/2"]?.usWeightClass ?? 400;
+    angle = parsed.italicAngle ?? 0;
+  } catch {
+    name = "";
+  }
+  return {
+    bold: face.bold === true || weight >= 600 || /bold|black|semibold|demi|heavy/i.test(name),
+    italic: face.italic === true || angle !== 0 || /italic|oblique/i.test(name),
+  };
+}
+
+async function readPagePaint(page: PaintPage): Promise<{ cursor: TextCursor; fonts: EmbeddedFace[]; traits: Map<string, FontTraits> }> {
+  const blank = { cursor: { take: fallbackPaint }, fonts: [] as EmbeddedFace[], traits: new Map<string, FontTraits>() };
   try {
     const list = await page.getOperatorList();
     let fill = "#000000";
@@ -266,15 +295,18 @@ async function readPagePaint(page: PaintPage): Promise<{ cursor: TextCursor; fon
     }
     let cursor = 0;
     const fonts: EmbeddedFace[] = [];
+    const traits = new Map<string, FontTraits>();
     for (const name of used) {
       try {
         const face = page.commonObjs.get(name);
         const bytes = face?.data instanceof Uint8Array ? new Uint8Array(face.data) : null;
         if (!bytes?.length) continue;
+        const trait = fontTraits(bytes, face);
+        traits.set(name, trait);
         fonts.push({
           fontFamily: name,
-          fontWeight: face.bold ? 700 : 400,
-          fontStyle: face.italic ? "italic" : "normal",
+          fontWeight: trait.bold ? 700 : 400,
+          fontStyle: trait.italic ? "italic" : "normal",
           data: Buffer.from(bytes).toString("base64"),
         });
       } catch {
@@ -283,6 +315,7 @@ async function readPagePaint(page: PaintPage): Promise<{ cursor: TextCursor; fon
     }
     return {
       fonts,
+      traits,
       cursor: {
         take(fragment, itemWidth) {
           if (!fragment) return { color: "#000000", font: "", advances: [] };
@@ -374,19 +407,34 @@ async function drawFitted(
 
 
 function cover(page: PDFPage, edit: Edit, pageHeight: number) {
-  white(page, edit.source, pageHeight);
+  const size = edit.fontSize || 12;
+  const baseline = edit.baseline || size * 0.8;
+  if (edit.source) white(page, edit.source, edit.source.y + baseline, size, pageHeight);
   if (edit.width && edit.width > 0) {
-    white(page, { x: edit.x, y: edit.y, width: edit.width, height: edit.source?.height || edit.fontSize || 12 }, pageHeight);
+    const height = edit.source?.height || size;
+    white(page, { x: edit.x, y: edit.y, width: edit.width, height }, edit.y + baseline, size, pageHeight);
   }
 }
 
-function white(page: PDFPage, box: { x: number; y: number; width: number; height: number } | undefined, pageHeight: number) {
+// A white box that covers the word's caps and descenders but stops above the
+// line before it. Neighbouring lines can have font boxes that overlap by a few
+// points, so the full font height would whiteout their letters.
+function white(
+  page: PDFPage,
+  box: { x: number; y: number; width: number; height: number } | undefined,
+  base: number,
+  size: number,
+  pageHeight: number,
+) {
   if (!box || box.width <= 0 || box.height <= 0) return;
+  const top = Math.max(box.y + 0.3, base - size * 0.8);
+  const bottom = box.y + box.height + 0.4;
+  if (bottom <= top) return;
   page.drawRectangle({
-    x: box.x - 0.6,
-    y: pageHeight - (box.y + box.height) - 0.6,
-    width: box.width + 1.2,
-    height: box.height + 1.2,
+    x: box.x - 0.4,
+    y: pageHeight - bottom,
+    width: box.width + 0.8,
+    height: bottom - top,
     color: rgb(1, 1, 1),
     borderWidth: 0,
   });

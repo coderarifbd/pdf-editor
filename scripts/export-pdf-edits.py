@@ -173,13 +173,23 @@ def main():
         cache = {}
         for item in items:
             source = item["source"]
+            size = float(item.get("fontSize") or 12)
+            baseline = float(item.get("baseline") or size * 0.8)
+            base_y = source["y"] + baseline
+            # Use a tight strip across the word's core height so tightly spaced
+            # neighbor lines (whose font boxes overlap) are never redacted.
+            top = max(source["y"] + 0.5, base_y - size * 0.45)
+            bottom = min(source["y"] + source["height"] - 0.5, base_y - size * 0.1)
+            if bottom <= top:
+                top = source["y"] + source["height"] * 0.35
+                bottom = source["y"] + source["height"] * 0.65
             rect = fitz.Rect(
-                source["x"] - 0.6,
-                source["y"] - 0.5,
-                source["x"] + source["width"] + 0.8,
-                source["y"] + source["height"] + 0.7,
+                source["x"] + 0.2,
+                top,
+                max(source["x"] + source["width"] - 0.2, source["x"] + 0.5),
+                bottom,
             )
-            page.add_redact_annot(rect, fill=(1, 1, 1))
+            page.add_redact_annot(rect, fill=False)
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
         for item in items:
             text = item.get("text") or ""
