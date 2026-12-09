@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
-  serverExternalPackages: ["puppeteer", "pdf-lib", "pdfjs-dist", "handlebars"],
+  serverExternalPackages: ["puppeteer", "pdf-lib", "@pdf-lib/fontkit", "pdfjs-dist", "handlebars"],
   outputFileTracingIncludes: {
     "/api/pdf-words": ["./scripts/extract-pdf-words.py", "./node_modules/pdfjs-dist/legacy/build/**"],
     "/api/pdf-export": ["./scripts/export-pdf-edits.py", "./node_modules/pdfjs-dist/legacy/build/**"],

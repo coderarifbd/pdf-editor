@@ -348,6 +348,7 @@ export function PdfWordEditor() {
         fontStyle: word.fontStyle,
         color: word.color,
         baseline: word.baseline,
+        width: word.width,
         fontResource: word.fontResource,
         angle: word.angle,
         underline: word.underline,
@@ -956,14 +957,15 @@ function clonePages(pages: PageModel[]): PageModel[] {
   }));
 }
 
-function fontCss(word: { fontStyle: string; fontWeight: number; fontFamily: string }, size: number) {
+function fontCss(word: { fontStyle: string; fontWeight: number; fontFamily: string; fontResource?: string }, size: number) {
   const family = word.fontFamily.toLowerCase();
   const generic = /courier|mono|consolas|code/.test(family)
     ? "monospace"
     : /times|garamond|dejavu|georgia|cambria|liberation serif|serif/.test(family)
       ? "serif"
       : "sans-serif";
-  return `${word.fontStyle} ${word.fontWeight} ${size}px "${word.fontFamily}", "Nirmala UI", "Segoe UI Emoji", ${generic}`;
+  const names = word.fontResource ? `"${word.fontResource}", "${word.fontFamily}"` : `"${word.fontFamily}"`;
+  return `${word.fontStyle} ${word.fontWeight} ${size}px ${names}, "Nirmala UI", "Segoe UI Emoji", ${generic}`;
 }
 
 function styleLine(word: PdfWord | null) {

@@ -1,12 +1,15 @@
 import { getDocument, OPS, PasswordResponses } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import fontkit from "@pdf-lib/fontkit";
 import type { RawWord } from "@/lib/pdf-editor/layout";
 
 type PdfError = { error: string; message: string };
 
+type EmbeddedFace = { fontFamily: string; fontWeight: number; fontStyle: "normal" | "italic"; data: string };
+
 type Extracted = {
   pages: { width: number; height: number; rotation: number; matrix: null; words: RawWord[] }[];
-  fonts: [];
+  fonts: EmbeddedFace[];
 };
 
 type Edit = {
@@ -21,6 +24,8 @@ type Edit = {
   fontStyle: string;
   color: string;
   baseline?: number;
+  width?: number;
+  fontResource?: string;
 };
 
 type TextItem = {
@@ -37,30 +42,33 @@ export async function extractPdfWords(bytes: Uint8Array, password = ""): Promise
     const task = getDocument({
       data: new Uint8Array(bytes),
       password: password || undefined,
-      disableFontFace: true,
+      disableFontFace: false,
       useSystemFonts: false,
+      fontExtraProperties: true,
     });
     const document = await task.promise;
     const pages: Extracted["pages"] = [];
+    const fonts = new Map<string, EmbeddedFace>();
     for (let index = 1; index <= document.numPages; index += 1) {
       const page = await document.getPage(index);
       const view = page.view;
       const width = view[2] - view[0];
       const height = view[3] - view[1];
       const content = await page.getTextContent();
-      const colors = await readFillColors(page);
+      const paint = await readPagePaint(page);
+      for (const face of paint.fonts) if (!fonts.has(face.fontFamily)) fonts.set(face.fontFamily, face);
       pages.push({
         width,
         height,
         rotation: page.rotate || 0,
         matrix: null,
-        words: wordsOnPage(content.items as TextItem[], content.styles, width, height, colors),
+        words: wordsOnPage(content.items as TextItem[], content.styles, width, height, paint.cursor),
       });
     }
     if (!pages.some((page) => page.words.length > 0)) {
       return { error: "no_text", message: "This PDF has no editable text (scanned image). OCR is needed." };
     }
-    return { pages, fonts: [] };
+    return { pages, fonts: [...fonts.values()] };
   } catch (error) {
     return classify(error, password);
   }
@@ -73,8 +81,10 @@ export async function exportPdfEdits(
 ): Promise<{ bytes: Uint8Array; warnings: string[] } | PdfError> {
   const warnings: string[] = [];
   let document;
+  const embedded = await fontFiles(bytes, edits.map((edit) => edit.page));
   try {
     document = await PDFDocument.load(bytes);
+    document.registerFontkit(fontkit);
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     if (/encrypt/i.test(message)) {
@@ -86,13 +96,15 @@ export async function exportPdfEdits(
     return { error: "damaged", message: "The edited PDF could not be built." };
   }
   const fonts = new Map<string, PDFFont>();
-  const fontFor = async (edit: Edit) => {
-    const key = `${familyKind(edit.fontFamily)}:${edit.fontWeight >= 700}:${edit.fontStyle === "italic"}`;
+  const fontFor = async (edit: Edit, preferEmbedded: boolean) => {
+    const resource = preferEmbedded ? edit.fontResource || "" : "";
+    const key = resource || `standard:${familyKind(edit.fontFamily)}:${edit.fontWeight >= 700}:${edit.fontStyle === "italic"}`;
     const cached = fonts.get(key);
     if (cached) return cached;
-    const embedded = await document.embedFont(standardFont(edit));
-    fonts.set(key, embedded);
-    return embedded;
+    const bytesForFont = resource ? embedded.get(resource) : undefined;
+    const face = bytesForFont ? await document.embedFont(bytesForFont, { subset: true }) : await document.embedFont(standardFont(edit));
+    fonts.set(key, face);
+    return face;
   };
   const byPage = new Map<number, Edit[]>();
   for (const edit of edits) {
@@ -109,23 +121,11 @@ export async function exportPdfEdits(
       for (const edit of list) {
         const text = edit.text ?? "";
         if (!text.trim()) continue;
-        try {
-          const font = await fontFor(edit);
-          const baseline = edit.baseline || edit.fontSize * 0.8;
-          page.drawText(text, {
-            x: edit.x,
-            y: height - (edit.y + baseline),
-            size: edit.fontSize || 12,
-            font,
-            color: colorOf(edit.color),
-          });
-        } catch {
-          warnings.push(`“${text}” could not be drawn with a standard font.`);
-        }
+        const baseline = edit.baseline || edit.fontSize * 0.8;
+        const drawn = await drawFitted(page, edit, text, height, baseline, fontFor);
+        if (drawn === "standard") warnings.push(`“${text}” was redrawn in a standard font because the original font could not draw it.`);
+        if (!drawn) warnings.push(`“${text}” could not be drawn.`);
       }
-    }
-    if (warnings.length === 0 && edits.length > 0) {
-      warnings.push("Edited words were redrawn in a standard font. Images and the rest of the page were kept.");
     }
     return { bytes: await document.save(), warnings };
   } catch {
@@ -138,11 +138,11 @@ function wordsOnPage(
   styles: Record<string, { ascent?: number; descent?: number; fontFamily?: string }>,
   pageWidth: number,
   pageHeight: number,
-  colors: ColorCursor,
+  colors: TextCursor,
 ) {
   const words: RawWord[] = [];
   for (const item of items) {
-    const color = colors.take(item.str || "");
+    const paint = colors.take(item.str || "", item.width || 0);
     if (!item.str?.trim()) continue;
     const style = styles[item.fontName] ?? {};
     const fontSize = Math.hypot(item.transform[0] || 0, item.transform[1] || 0) || item.height || 12;
@@ -153,28 +153,32 @@ function wordsOnPage(
     const height = Math.max((ascent - descent) * fontSize, fontSize * 0.8);
     const baseline = ascent * fontSize;
     const chars = Math.max(item.str.length, 1);
-    const advance = item.width / chars;
+    const average = item.width / chars;
     let cursor = item.transform[4];
     let pendingSpace = false;
+    let charIndex = 0;
     for (const part of item.str.split(/(\s+)/)) {
       if (!part) continue;
+      const slice = paint.advances.slice(charIndex, charIndex + part.length);
+      const width = slice.length === part.length ? slice.reduce((total, value) => total + value, 0) : part.length * average;
+      charIndex += part.length;
       if (/^\s+$/.test(part)) {
-        cursor += part.length * advance;
+        cursor += width;
         pendingSpace = true;
         continue;
       }
-      const width = Math.max(part.length * advance, 0.5);
       words.push({
         text: part,
         x: round(cursor),
         y: round(y),
-        width: round(width),
+        width: round(Math.max(width, 0.5)),
         height: round(height),
         fontSize: round(fontSize),
         fontFamily: face.fontFamily,
         fontWeight: face.fontWeight,
         fontStyle: face.fontStyle,
-        color,
+        color: paint.color,
+        fontResource: paint.font || undefined,
         block: 0,
         line: 0,
         baseline: round(baseline),
@@ -198,63 +202,196 @@ function wordsOnPage(
   return words;
 }
 
-type ColorCursor = { take(fragment: string): string };
+type TextCursor = { take(fragment: string, itemWidth: number): { color: string; font: string; advances: number[] } };
 
-async function readFillColors(page: { getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[] }> }): Promise<ColorCursor> {
+type PaintPage = {
+  getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[] }>;
+  commonObjs: { get(name: string): { data?: Uint8Array; bold?: boolean; italic?: boolean } };
+};
+
+async function readPagePaint(page: PaintPage): Promise<{ cursor: TextCursor; fonts: EmbeddedFace[] }> {
+  const blank = { cursor: { take: fallbackPaint }, fonts: [] as EmbeddedFace[] };
   try {
     const list = await page.getOperatorList();
     let fill = "#000000";
     const stack: string[] = [];
+    let fontSize = 12;
+    let fontName = "";
+    let horizontal = 1;
+    let charSpacing = 0;
+    let wordSpacing = 0;
     let source = "";
     const colors: string[] = [];
+    const advances: number[] = [];
+    const faces: string[] = [];
+    const used = new Set<string>();
     for (let index = 0; index < list.fnArray.length; index += 1) {
       const fn = list.fnArray[index];
       const args = list.argsArray[index] as unknown[] | undefined;
       if (fn === OPS.save) stack.push(fill);
       else if (fn === OPS.restore) fill = stack.pop() ?? "#000000";
+      else if (fn === OPS.setFont) {
+        fontName = String(args?.[0] || "");
+        fontSize = Number(args?.[1]) || fontSize;
+        if (fontName) used.add(fontName);
+      } else if (fn === OPS.setHScale) horizontal = (Number(args?.[0]) || 100) / 100;
+      else if (fn === OPS.setCharSpacing) charSpacing = Number(args?.[0]) || 0;
+      else if (fn === OPS.setWordSpacing) wordSpacing = Number(args?.[0]) || 0;
       else if (fn === OPS.setFillRGBColor) {
         const next = args?.[0];
         if (typeof next === "string" && /^#[0-9a-fA-F]{6}$/.test(next)) fill = next.toLowerCase();
       } else if (fn === OPS.showText) {
-        const text = glyphText(args?.[0]);
-        source += text;
-        for (let char = 0; char < text.length; char += 1) colors.push(fill);
+        let pending = 0;
+        const unit = (fontSize / 1000) * horizontal;
+        for (const glyph of Array.isArray(args?.[0]) ? args[0] : []) {
+          if (typeof glyph === "number") {
+            pending += -glyph * unit;
+            continue;
+          }
+          const unicode = glyph && typeof glyph === "object" && "unicode" in glyph ? String(glyph.unicode || "") : "";
+          const units = glyph && typeof glyph === "object" && "width" in glyph ? Number(glyph.width) || 0 : 0;
+          const chars = [...unicode];
+          if (chars.length === 0) continue;
+          chars.forEach((char, charIndex) => {
+            const extra = char === " " ? wordSpacing * horizontal : 0;
+            const width = charIndex === 0 ? units * unit + charSpacing * horizontal + extra + pending : 0;
+            pending = 0;
+            source += char;
+            colors.push(fill);
+            advances.push(width);
+            faces.push(fontName);
+          });
+        }
       }
     }
     let cursor = 0;
+    const fonts: EmbeddedFace[] = [];
+    for (const name of used) {
+      try {
+        const face = page.commonObjs.get(name);
+        const bytes = face?.data instanceof Uint8Array ? new Uint8Array(face.data) : null;
+        if (!bytes?.length) continue;
+        fonts.push({
+          fontFamily: name,
+          fontWeight: face.bold ? 700 : 400,
+          fontStyle: face.italic ? "italic" : "normal",
+          data: Buffer.from(bytes).toString("base64"),
+        });
+      } catch {
+        continue;
+      }
+    }
     return {
-      take(fragment) {
-        if (!fragment) return "#000000";
-        let at = source.startsWith(fragment, cursor) ? cursor : source.indexOf(fragment, cursor);
-        if (at < 0 || (at !== cursor && at - cursor > 12)) return "#000000";
-        let color = "#000000";
-        for (let index = at; index < at + fragment.length; index += 1) {
-          if (!/\s/.test(fragment[index - at] || "")) {
-            color = colors[index] || "#000000";
-            break;
+      fonts,
+      cursor: {
+        take(fragment, itemWidth) {
+          if (!fragment) return { color: "#000000", font: "", advances: [] };
+          const at = source.startsWith(fragment, cursor) ? cursor : source.indexOf(fragment, cursor);
+          if (at < 0 || (at !== cursor && at - cursor > 12)) return fallbackPaint(fragment, itemWidth);
+          const slice = advances.slice(at, at + fragment.length);
+          const sum = slice.reduce((total, width) => total + width, 0);
+          const scale = sum > 0.2 && itemWidth > 0 ? itemWidth / sum : 1;
+          let color = "#000000";
+          let font = "";
+          for (let index = 0; index < fragment.length; index += 1) {
+            if (!/\s/.test(fragment[index] || "")) {
+              color = colors[at + index] || "#000000";
+              font = faces[at + index] || "";
+              break;
+            }
           }
-        }
-        cursor = at + fragment.length;
-        return color;
+          cursor = at + fragment.length;
+          return { color, font, advances: slice.map((width) => width * scale) };
+        },
       },
     };
   } catch {
-    return { take: () => "#000000" };
+    return blank;
   }
 }
 
-function glyphText(glyphs: unknown) {
-  if (!Array.isArray(glyphs)) return "";
-  let text = "";
-  for (const glyph of glyphs) {
-    if (typeof glyph === "string") text += glyph;
-    else if (glyph && typeof glyph === "object" && "unicode" in glyph) text += String((glyph as { unicode?: string }).unicode || "");
+function fallbackPaint(fragment: string, itemWidth: number) {
+  const each = fragment.length > 0 && itemWidth > 0 ? itemWidth / fragment.length : 0;
+  return { color: "#000000", font: "", advances: Array.from({ length: fragment.length }, () => each) };
+}
+
+async function fontFiles(bytes: Uint8Array, pages: number[]) {
+  const files = new Map<string, Uint8Array>();
+  const wanted = new Set(pages.filter((page) => page >= 0));
+  if (wanted.size === 0) return files;
+  try {
+    const task = getDocument({ data: new Uint8Array(bytes), disableFontFace: false, useSystemFonts: false, fontExtraProperties: true });
+    const document = await task.promise;
+    for (const index of wanted) {
+      if (index >= document.numPages) continue;
+      const page = await document.getPage(index + 1);
+      const list = await page.getOperatorList();
+      for (let op = 0; op < list.fnArray.length; op += 1) {
+        if (list.fnArray[op] !== OPS.setFont) continue;
+        const name = String((list.argsArray[op] as unknown[] | undefined)?.[0] || "");
+        if (!name || files.has(name)) continue;
+        try {
+          const face = page.commonObjs.get(name) as { data?: Uint8Array };
+          if (face?.data instanceof Uint8Array && face.data.length > 0) files.set(name, new Uint8Array(face.data));
+        } catch {
+          continue;
+        }
+      }
+    }
+  } catch {
+    return files;
   }
-  return text;
+  return files;
+}
+
+async function drawFitted(
+  page: PDFPage,
+  edit: Edit,
+  text: string,
+  pageHeight: number,
+  baseline: number,
+  fontFor: (edit: Edit, preferEmbedded: boolean) => Promise<PDFFont>,
+) {
+  const options = (font: PDFFont) => ({
+    x: edit.x,
+    y: pageHeight - (edit.y + baseline),
+    size: fittedSize(font, text, edit.fontSize || 12, edit.width),
+    font,
+    color: colorOf(edit.color),
+  });
+  try {
+    page.drawText(text, options(await fontFor(edit, true)));
+    return "embedded" as const;
+  } catch {
+    try {
+      page.drawText(text, options(await fontFor(edit, false)));
+      return "standard" as const;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function fittedSize(font: PDFFont, text: string, size: number, target?: number) {
+  if (!target || target <= 0) return size;
+  try {
+    const natural = font.widthOfTextAtSize(text, size);
+    if (natural < 0.2) return size;
+    const next = size * (target / natural);
+    return Number.isFinite(next) && next > 0 ? next : size;
+  } catch {
+    return size;
+  }
 }
 
 function cover(page: PDFPage, edit: Edit, pageHeight: number) {
-  const box = edit.source;
+  white(page, edit.source, pageHeight);
+  if (edit.width && edit.width > 0) {
+    white(page, { x: edit.x, y: edit.y, width: edit.width, height: edit.source?.height || edit.fontSize || 12 }, pageHeight);
+  }
+}
+
+function white(page: PDFPage, box: { x: number; y: number; width: number; height: number } | undefined, pageHeight: number) {
   if (!box || box.width <= 0 || box.height <= 0) return;
   page.drawRectangle({
     x: box.x - 0.6,
