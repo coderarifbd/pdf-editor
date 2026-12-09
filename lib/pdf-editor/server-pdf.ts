@@ -159,7 +159,8 @@ function wordsOnPage(
     const ascent = ratio(style.ascent, 0.8);
     const descent = ratio(style.descent, -0.2);
     const face = faceFrom(style.fontFamily || "");
-    const trait = paint.font ? traits.get(paint.font) : undefined;
+    const fontResource = paint.font || item.fontName || "";
+    const trait = fontResource ? traits.get(fontResource) : undefined;
     const y = pageHeight - item.transform[5] - ascent * fontSize;
     const height = Math.max((ascent - descent) * fontSize, fontSize * 0.8);
     const baseline = ascent * fontSize;
@@ -189,7 +190,7 @@ function wordsOnPage(
         fontWeight: trait ? (trait.bold ? 700 : 400) : face.fontWeight,
         fontStyle: trait ? (trait.italic ? "italic" : "normal") : face.fontStyle,
         color: paint.color,
-        fontResource: paint.font || undefined,
+        fontResource: fontResource || undefined,
         block: 0,
         line: 0,
         baseline: round(baseline),
