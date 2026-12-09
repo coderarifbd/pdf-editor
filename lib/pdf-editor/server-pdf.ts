@@ -355,7 +355,7 @@ async function drawFitted(
   const options = (font: PDFFont) => ({
     x: edit.x,
     y: pageHeight - (edit.y + baseline),
-    size: fittedSize(font, text, edit.fontSize || 12, edit.width),
+    size: edit.fontSize || 12,
     font,
     color: colorOf(edit.color),
   });
@@ -372,17 +372,6 @@ async function drawFitted(
   }
 }
 
-function fittedSize(font: PDFFont, text: string, size: number, target?: number) {
-  if (!target || target <= 0) return size;
-  try {
-    const natural = font.widthOfTextAtSize(text, size);
-    if (natural < 0.2) return size;
-    const next = size * (target / natural);
-    return Number.isFinite(next) && next > 0 ? next : size;
-  } catch {
-    return size;
-  }
-}
 
 function cover(page: PDFPage, edit: Edit, pageHeight: number) {
   white(page, edit.source, pageHeight);
