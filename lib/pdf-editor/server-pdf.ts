@@ -26,6 +26,14 @@ type Edit = {
   baseline?: number;
   width?: number;
   fontResource?: string;
+  underline?: boolean;
+  underlineOffset?: number;
+  underlineSize?: number;
+  underlineColor?: string;
+  strike?: boolean;
+  strikeOffset?: number;
+  strikeSize?: number;
+  strikeColor?: string;
 };
 
 type TextItem = {
@@ -125,6 +133,7 @@ export async function exportPdfEdits(
         const drawn = await drawFitted(page, edit, text, height, baseline, fontFor);
         if (drawn === "standard") warnings.push(`“${text}” was redrawn in a standard font because the original font could not draw it.`);
         if (!drawn) warnings.push(`“${text}” could not be drawn.`);
+        if (drawn) drawRules(page, edit, text, height, await fontFor(edit, drawn === "embedded"));
       }
     }
     return { bytes: await document.save(), warnings };
@@ -405,6 +414,37 @@ async function drawFitted(
   }
 }
 
+
+// Underline and strikethrough are drawn from the new text's width, the same as
+// the local Python export, so the line stops where the new word stops.
+function drawRules(page: PDFPage, edit: Edit, text: string, pageHeight: number, font: PDFFont) {
+  const size = edit.fontSize || 12;
+  let width = 0;
+  try {
+    width = font.widthOfTextAtSize(text, size);
+  } catch {
+    return;
+  }
+  if (width <= 0) return;
+  if (edit.underline) {
+    const y = pageHeight - (edit.y + (edit.underlineOffset || size));
+    page.drawLine({
+      start: { x: edit.x, y },
+      end: { x: edit.x + width, y },
+      thickness: edit.underlineSize || 0.6,
+      color: colorOf(edit.underlineColor || edit.color),
+    });
+  }
+  if (edit.strike) {
+    const y = pageHeight - (edit.y + (edit.strikeOffset || size * 0.55));
+    page.drawLine({
+      start: { x: edit.x, y },
+      end: { x: edit.x + width, y },
+      thickness: edit.strikeSize || 0.7,
+      color: colorOf(edit.strikeColor || edit.color),
+    });
+  }
+}
 
 function cover(page: PDFPage, edit: Edit, pageHeight: number) {
   const size = edit.fontSize || 12;

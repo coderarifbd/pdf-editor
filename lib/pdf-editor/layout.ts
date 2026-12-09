@@ -131,8 +131,7 @@ function assignParagraphs(words: PdfWord[], pageWidth: number) {
   }
 
   let paragraph = 0;
-  let group: PdfWord[][] = [];
-  const flush = () => {
+  const flushGroup = (group: PdfWord[][]) => {
     if (group.length === 0) return;
     group.forEach((line, index) => {
       // A line break inside a paragraph is a space. The first word of the next
@@ -159,17 +158,25 @@ function assignParagraphs(words: PdfWord[], pageWidth: number) {
       }
     }
     paragraph += 1;
-    group = [];
   };
   const leading = leadingOf(visual);
+  // Keep open paragraphs per column: lines are sorted by y then x, so in a
+  // two-column page the other column's line sits between two lines of the same paragraph.
+  const groups: PdfWord[][][] = [];
   for (const line of visual.filter((item) => !isMarginLine(item) && !isStray(item))) {
-    if (group.length > 0 && !sameParagraph(group, line, pageWidth, leading)) flush();
-    group.push(line);
+    let host: PdfWord[][] | null = null;
+    for (let index = groups.length - 1; index >= 0; index -= 1) {
+      if (sameParagraph(groups[index], line, pageWidth, leading)) {
+        host = groups[index];
+        break;
+      }
+    }
+    if (host) host.push(line);
+    else groups.push([line]);
   }
-  flush();
+  for (const group of groups) flushGroup(group);
   for (const line of visual.filter((item) => isMarginLine(item) || isStray(item))) {
-    group = [line];
-    flush();
+    flushGroup([line]);
   }
 }
 

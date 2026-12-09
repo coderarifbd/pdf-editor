@@ -191,6 +191,60 @@ test("find and replace is case sensitive for one word and the whole PDF", async 
   await expect(page.getByRole("button", { name: "stream", exact: true })).toHaveCount(1);
 });
 
+test("find and replace matches a phrase on one line and reflows the new words", async ({ page }) => {
+  await upload(page, "03-aligned.pdf");
+  await expect(page.getByText("03-aligned.pdf · 1 page")).toBeVisible();
+  await expect(page.getByRole("button", { name: "lazy", exact: true })).toHaveCount(1);
+  const theBefore = await page.getByRole("button", { name: "the", exact: true }).count();
+
+  await page.getByLabel("Find word").fill("the lazy");
+  await expect(page.getByTestId("find-count")).toHaveText("1 of 1");
+  await expect(page.locator("[data-find-match='true']")).toHaveCount(2);
+  await expect(page.locator("[data-find-current='true']")).toHaveCount(2);
+
+  // "the" also appears on other lines, but the phrase only matches next to "lazy".
+  await page.getByLabel("Find word").fill("the river");
+  await expect(page.getByTestId("find-count")).toHaveText("1 of 1");
+  await page.getByLabel("Find word").fill("the lazy");
+
+  await page.getByLabel("Replace with").fill("a very big");
+  await page.getByRole("button", { name: "Replace one" }).click();
+  await expect(page.getByRole("button", { name: "lazy", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "very", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "big", exact: true })).toHaveCount(1);
+  // The "the" in "the lazy" is the only word that went away.
+  await expect(page.getByRole("button", { name: "the", exact: true })).toHaveCount(theBefore - 1);
+  await expect(page.getByText(/Replaced “the lazy” on page 1/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("button", { name: "lazy", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "very", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("find-count")).toHaveText("1 of 1");
+
+  // Two words can become one word: "the lazy" -> "sleepy".
+  await page.getByLabel("Replace with").fill("sleepy");
+  await page.getByRole("button", { name: "Replace all" }).click();
+  await expect(page.getByRole("button", { name: "lazy", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "sleepy", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "the", exact: true })).toHaveCount(theBefore - 1);
+});
+
+test("find matches a phrase whose last word has punctuation and keeps that punctuation", async ({ page }) => {
+  await upload(page, "03-aligned.pdf");
+  await expect(page.getByText("03-aligned.pdf · 1 page")).toBeVisible();
+
+  // "bridge." is one word in the PDF, but "old bridge" should still find it.
+  await page.getByLabel("Find word").fill("old bridge");
+  await expect(page.getByTestId("find-count")).toHaveText("1 of 1");
+  await expect(page.locator("[data-find-match='true']")).toHaveCount(2);
+
+  await page.getByLabel("Replace with").fill("new river");
+  await page.getByRole("button", { name: "Replace one" }).click();
+  await expect(page.getByRole("button", { name: "river.", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "bridge.", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "new", exact: true })).toHaveCount(1);
+});
+
 test("a 300-page PDF paints without mounting every word", async ({ page }) => {
   const started = Date.now();
   await upload(page, "14-pages-300.pdf");

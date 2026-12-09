@@ -190,7 +190,9 @@ def main():
                 bottom,
             )
             page.add_redact_annot(rect, fill=False)
-        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
+        # Remove only line art that touches the word's band: the original strike or
+        # underline of an edited word goes, and the new one is drawn from the new width.
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
         for item in items:
             text = item.get("text") or ""
             if not text:

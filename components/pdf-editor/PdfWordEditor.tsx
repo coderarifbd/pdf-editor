@@ -311,7 +311,9 @@ export function PdfWordEditor() {
   function replaceMatches(hits: FindHit[], replacement: string) {
     if (hits.length === 0 || replacement === findText.trim()) return false;
     commitEdit();
-    recordPages(replaceHits(pagesRef.current, hits, replacement, measure));
+    // Work on copies: the layout writes into word objects, and the undo snapshot
+    // must be the page as it was before the replacement.
+    recordPages(replaceHits(clonePages(pagesRef.current), hits, replacement, measure));
     return true;
   }
 
@@ -577,7 +579,7 @@ export function PdfWordEditor() {
       ) : null}
       {fileName && currentHit ? (
         <p data-testid="find-current" className="px-4 pt-2 text-sm text-zinc-800">
-          Showing “{currentHit.text}” on page {currentHit.page + 1}. Replace one changes only this word.
+          Showing “{currentHit.text}” on page {currentHit.page + 1}. Replace one changes only this match.
         </p>
       ) : null}
       {fileName ? <p className="min-h-6 px-4 pt-2 text-sm text-zinc-700">{styleLine(editingWord ?? notice)}</p> : null}
@@ -632,7 +634,7 @@ export function PdfWordEditor() {
                 pageNumber={index + 1}
                 page={page}
                 scale={scale}
-                highlight={highlightFor(page, index, currentHit, findQuery)}
+                highlight={highlightFor(index, findHits, currentHit)}
                 edit={edit?.page === index ? edit : null}
                 measure={measure}
                 onHover={setNotice}
@@ -711,7 +713,7 @@ const PageSheet = memo(function PageSheet({
   pageNumber: number;
   page: PageModel;
   scale: number;
-  highlight: { current: string | null; ids: string };
+  highlight: { current: string; ids: string };
   edit: EditSession | null;
   measure: Measure;
   onHover: (word: PdfWord | null) => void;
@@ -724,6 +726,7 @@ const PageSheet = memo(function PageSheet({
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const sheetRef = useRef<HTMLElement>(null);
   const matchIds = highlight.ids ? new Set(highlight.ids.split(" ")) : null;
+  const currentMatchIds = highlight.current ? new Set(highlight.current.split(" ")) : null;
   const [painted, setPainted] = useState(0);
   const width = page.width * scale;
   const height = page.height * scale;
@@ -781,7 +784,7 @@ const PageSheet = memo(function PageSheet({
           transform: box.rotate ? `rotate(${box.angle}deg)` : undefined,
           transformOrigin: box.rotate ? "0% 80%" : undefined,
         };
-        const active = highlight.current === word.id;
+        const active = currentMatchIds?.has(word.id) ?? false;
         const marked = matchIds?.has(word.id) ?? false;
         return edit?.id === word.id ? (
           <WordInput
@@ -1001,40 +1004,91 @@ function faceLabel(word: { fontWeight: number; fontStyle: string; underline?: bo
   return [face, ...marks].join(" ");
 }
 
-type FindHit = { page: number; id: string; text: string };
+// A match is one or more words that sit next to each other on the same line,
+// so "Los Angeles" matches two words and "Chicago" matches one.
+// lead and tail are the punctuation around the match ("(" before, "," after), so
+// "Angeles," still matches "Angeles" and the comma stays when the word is replaced.
+type FindHit = { page: number; ids: string[]; text: string; lead: string; tail: string };
+
+// The letters and digits of a word, without punctuation at either edge.
+function coreOf(text: string) {
+  return text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+}
+
+function edgesOf(text: string) {
+  return {
+    lead: text.match(/^[^\p{L}\p{N}]*/u)?.[0] ?? "",
+    tail: text.match(/[^\p{L}\p{N}]*$/u)?.[0] ?? "",
+  };
+}
 
 function collectHits(pages: PageModel[], query: string): FindHit[] {
-  if (!query) return [];
+  const tokens = query.split(/\s+/).map(coreOf).filter(Boolean);
+  if (tokens.length === 0) return [];
   const hits: FindHit[] = [];
   pages.forEach((page, pageIndex) => {
-    for (const word of page.words) {
-      if (word.text === query) hits.push({ page: pageIndex, id: word.id, text: word.text });
+    const words = page.words.filter((word) => word.text.trim());
+    for (const start of words) {
+      if (coreOf(start.text) !== tokens[0]) continue;
+      const chain = [start];
+      let cursor = start;
+      for (const token of tokens.slice(1)) {
+        // The next word must be the one directly after the current word on that line,
+        // so "the river" does not match when another word sits between them. Widths
+        // can change after an undo, so the order comes from the left edge alone.
+        let next: PdfWord | null = null;
+        for (const candidate of words) {
+          if (Math.abs(candidate.y - cursor.y) > 1) continue;
+          if (candidate.x <= cursor.x + 0.5) continue;
+          if (!next || candidate.x < next.x) next = candidate;
+        }
+        if (!next || coreOf(next.text) !== token) break;
+        chain.push(next);
+        cursor = next;
+      }
+      if (chain.length === tokens.length) {
+        // Keep punctuation the query did not type itself. Finding "[PROPOSED]" and
+        // replacing with "[CHANGE]" must not add a second pair of brackets.
+        const typedFirst = /^[^\p{L}\p{N}]/u.test(query.trim().split(/\s+/)[0] ?? "");
+        const typedLast = /[^\p{L}\p{N}]$/u.test(query.trim().split(/\s+/).pop() ?? "");
+        const lead = typedFirst ? "" : edgesOf(chain[0].text).lead;
+        const tail = typedLast ? "" : edgesOf(chain[chain.length - 1].text).tail;
+        hits.push({ page: pageIndex, ids: chain.map((word) => word.id), text: query, lead, tail });
+      }
     }
   });
   return hits;
 }
 
-function highlightFor(page: PageModel, pageIndex: number, current: FindHit | null, query: string) {
-  if (!query) return { current: null as string | null, ids: "" };
-  const ids = page.words
-    .filter((word) => word.text === query)
-    .map((word) => word.id)
+function highlightFor(pageIndex: number, hits: FindHit[], current: FindHit | null) {
+  const ids = hits
+    .filter((hit) => hit.page === pageIndex)
+    .flatMap((hit) => hit.ids)
     .join(" ");
-  return { current: current?.page === pageIndex ? current.id : null, ids };
+  const active = current && current.page === pageIndex ? current.ids.join(" ") : "";
+  return { current: active, ids };
 }
 
+// The first word takes the replacement (split into words when it has spaces);
+// the rest of the match is emptied, so the paragraph reflows around the new text.
 function replaceHits(pages: PageModel[], hits: FindHit[], replacement: string, measure: Measure) {
-  const ids = new Map<number, string[]>();
+  const ids = new Map<number, FindHit[]>();
   for (const hit of hits) {
     const list = ids.get(hit.page) ?? [];
-    list.push(hit.id);
+    list.push(hit);
     ids.set(hit.page, list);
   }
   return pages.map((page, index) => {
     const list = ids.get(index);
     if (!list) return page;
     let words = page.words;
-    for (const id of list) words = editWord(words, id, replacement, page.width, measure, true);
+    for (const hit of list) {
+      hit.ids.forEach((id, position) => {
+        // Punctuation around the match goes on the first word: "Angeles," -> "Chicago,".
+        const text = position === 0 ? `${hit.lead}${replacement}${hit.tail}` : "";
+        words = editWord(words, id, text, page.width, measure, true);
+      });
+    }
     return { ...page, words };
   });
 }
