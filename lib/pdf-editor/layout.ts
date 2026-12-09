@@ -373,7 +373,9 @@ export function layoutPage(words: PdfWord[], pageWidth: number, measure: Measure
     const oldBottom = Math.max(...list.map((word) => word.source.y + word.source.height));
     const newBottom = Math.max(...list.map((word) => word.y + word.height));
     const growth = newBottom - (oldBottom + (Math.min(...list.map((word) => word.y)) - oldTop));
-    if (Math.abs(growth) > 0.4) {
+    // Only push blocks below when the paragraph actually gained or lost a line,
+    // not for sub-point baseline jitter on a single-line edit.
+    if (Math.abs(growth) > Math.max(4, size * 0.4)) {
       shifts.push({
         left: Math.min(...list.map((word) => word.source.x)),
         right: Math.max(...list.map((word) => word.source.x + word.source.width)),
